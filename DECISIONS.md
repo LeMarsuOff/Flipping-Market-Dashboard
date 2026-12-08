@@ -905,3 +905,19 @@ Three sub-decisions, each cleared with Max:
 **Rationale:** Max wants to work from his desktop PC through cloud sessions (claude.ai/code), which start from the GitHub repo. With all of `.claude/` gitignored, a cloud session had no `/start`, `/end` or cache-bust hook. These files hold no secrets; permissions and machine paths stay in `settings.local.json`.
 
 **Consequence:** Changing a slash command or the hook is now a normal commit and reaches every machine via `/start`. Backend facts that previously lived only in local agent memory are summarised in `CLAUDE.md` §13 (no ids or token paths — the repo is public).
+
+### 2026-12-08 — Month include/exclude uses grouped filters, not a new native chip
+
+**Decision:** Right-click Include / Exclude on a Monthly P&L bar creates a grouped filter (`groupedFilters`) labelled `Month YYYY-MM`, with one condition `{ dim: 'date', op: 'between', min: first day, max: last day }`. The menu finds its own group by that label to toggle it off, and Include / Exclude on the same month replace each other.
+
+**Rationale:** There is no `month` chip, and adding a native chip means touching `appState.filters.chips`, `filterChips`, `_filterTradesBySnapshot`, preset snapshot serialization and the sidebar (with migration risk on `flipping_preset_snapshots_v2`). Grouped filters already support date ranges, persist in the preset live slot, and show in the sidebar where the user can mute or delete them.
+
+**Consequence:** Several Include month groups are OR-ed (grouped-filter semantics), not AND-ed. Renaming the group label breaks the menu's toggle for that month (it then creates a second group).
+
+### 2026-12-08 — Worst Segments scans every Notion column and ranks "below the view's Avg R"
+
+**Decision:** The `w-worst` widget scans native chip dims, declared custom props and every remaining `t.extras` column (skipping URL/file, date, number and free text with > 40 distinct values). Values are read through `_customPropValues` on a transient prop, so a row's Include / Exclude matches exactly the trades it counted; an undeclared column is auto-declared as an Additional Filter via `_cwEnsureFilterableChipKey` on first Include / Exclude. A segment qualifies when its Avg R per trade is below the current view's Avg R and it has at least N trades (default 10). Hide is list-only, stored in `worstSegHidden_v1_<profile>` (not synced).
+
+**Rationale:** Max wants the weak segments of his whole journal in one place, including Notion properties never promoted to sidebar filters, and including positive-but-poor ones (+2R over 100 trades). "Below the view's average" is the rule under which excluding a segment always raises expectancy.
+
+**Consequence:** Any new native chip dim must be added to `_WS_NATIVE_DIMS` to appear in the widget. Hidden segments are per device until `worstSegHidden_v1` is added to the sync key prefixes.

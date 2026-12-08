@@ -21137,3 +21137,35 @@ body.ms-sidebar-open .view-tabs {
   width: auto;
 }
 .gf-value-multi-add:focus { color: var(--text-primary); }
+
+/* ══ Worst Segments widget (w-worst) ══ */
+.ws-controls { align-items: center; }
+.ws-min {
+  margin-left: auto;
+  display: flex; align-items: center; gap: var(--sp-1, 4px);
+  font-family: 'DM Mono', monospace;
+  font-size: var(--typo-chart-axis-size);
+  color: var(--text-muted);
+}
+.ws-min input {
+  width: 44px;
+  padding: 2px 4px;
+  background: var(--surface-2);
+  border: var(--border-thin, 1px) solid var(--border-normal);
+  border-radius: 4px;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: right;
+}
+/* Table body reuses the Create Widget table (.cw-table*) — only the extras live here. */
+.ws-dim {
+  display: inline-block;
+  min-width: 64px;
+  margin-right: 8px;
+  font-size: var(--typo-badge-size, 10px);
+  text-transform: uppercase;
+  letter-spacing: .5px;
+  color: var(--dim);
+}
+.ws-row-hidden { opacity: .45; }
+.ws-row-hidden:hover { opacity: .8; }

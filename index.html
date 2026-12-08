@@ -154,7 +154,7 @@
 <!-- GridStack CSS -->
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/gridstack.js/10.3.1/gridstack.min.css"/>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/gridstack.js/10.3.1/gridstack-extra.min.css"/>
-<link rel="stylesheet" href="dashboard.css?v=420">
+<link rel="stylesheet" href="dashboard.css?v=424">
 <script>
   // Pre-paint theme restore — avoids the brief flash of static :root colors
   // before applyThemeToCss() runs. Mirrors the derive logic in dashboard.js so
@@ -2471,6 +2471,20 @@
       <div class="bar-list" id="bars-day"></div>
     </div>
 
+    <!-- ══ WIDGET: Worst Segments ══ -->
+    <div class="chart-card gs-widget" data-gs-id="w-worst" data-section="global">
+      <div class="cc-head"><span class="cc-title">Worst Segments</span></div>
+      <div class="bar-sort-row ws-controls" id="ws-controls">
+        <button class="bar-sort-btn active" type="button" data-ws-mode="dynamic" title="The top 10 is re-picked from the sorted column: the worst 10 by that metric">Dynamic</button>
+        <button class="bar-sort-btn" type="button" data-ws-mode="fixed" title="Freeze the 10 segments currently shown — sorting only reorders them">Fixed</button>
+        <button class="bar-sort-btn" type="button" id="ws-hidden-toggle" title="Show the segments you hid">Hidden (0)</button>
+        <label class="ws-min" title="Minimum number of trades for a segment to be listed">
+          Min <input type="number" id="ws-min-input" min="1" max="999" step="1" value="10"> trades
+        </label>
+      </div>
+      <div class="cw-table-host" id="ws-list"></div>
+    </div>
+
     <!-- ══ WIDGET: Pair Performance ══ -->
     <div class="chart-card gs-widget" data-gs-id="w-pair" data-section="global">
       <div class="cc-head"><span class="cc-title">Pair Performance</span></div>
@@ -3436,6 +3450,6 @@
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dom-to-image/2.6.0/dom-to-image.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
-<script src="dashboard.js?v=1568"></script>
+<script src="dashboard.js?v=1574"></script>
 </body>
 </html>

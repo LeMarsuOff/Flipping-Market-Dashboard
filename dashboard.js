@@ -36546,6 +36546,415 @@ function clearCanvasEmptyState(wrapperSelector) {
   wrapper.querySelectorAll(':scope > .widget-empty-state-overlay').forEach(n => n.remove());
 }
 
+// ══════════════════════════════════════════════════════
+// WORST SEGMENTS — top 10 weakest values across every filter dimension
+// ══════════════════════════════════════════════════════
+// Scans the current view (after all active filters) for every value of every
+// sidebar filter dim (native + custom Notion props), keeps the ones whose Avg R
+// per trade is below the view's average with at least `min` trades, and ranks
+// them by the sorted column. Each row's Exclude button applies the same chip exclude as the
+// right-click menu on the bar widgets, so it shows up in the sidebar filters
+// and persists in the active preset's live slot like any other exclude.
+// Not persisted — UI state resets each session.
+// sortKey/sortDir drive the clickable headers (same UX as the Create Widget
+// table). mode 'dynamic' re-picks the top 10 from the sorted metric; 'fixed'
+// freezes the ids shown when it was switched on (fixedIds) and only reorders.
+const _wsState = { sortKey: 'count', sortDir: 'desc', mode: 'dynamic', fixedIds: null, min: 10, showHidden: false };
+
+// Per sort key: the metric and which end is "worst" (+1 = high is worst).
+// Selection (dynamic mode) always takes the 10 worst; sortDir only flips display.
+const _WS_SORT = {
+  label: { get: sg => sg.dimLabel + ' ' + sg.label, text: true },
+  total: { get: sg => sg.r,     worst: -1 },
+  wr:    { get: sg => sg.wr,    worst: -1 },
+  avg:   { get: sg => sg.avg,   worst: -1 },
+  pf:    { get: sg => isFinite(sg.pf) ? sg.pf : Number.MAX_VALUE, worst: -1 },
+  count: { get: sg => sg.n,     worst: +1 },
+  after: { get: sg => sg.after, worst: +1 },
+};
+// Default direction on first click of a header = the "worst first" direction.
+const _wsWorstFirstDir = key => (_WS_SORT[key]?.worst === +1 ? 'desc' : 'asc');
+
+// Hidden segments — "not interested in tracking", distinct from Exclude (which
+// filters the trades out of every widget). Hidden only removes the row from
+// this list; the next worst segment takes its slot. Per profile, per device.
+const WS_HIDDEN_LS_KEY = 'worstSegHidden_v1';
+const _wsSegId = (chipKey, raw) => chipKey + '|' + raw;
+function _wsLoadHidden() {
+  try {
+    const a = JSON.parse(localStorage.getItem(getProfileScopedKey(WS_HIDDEN_LS_KEY)) || '[]');
+    return new Set(Array.isArray(a) ? a.filter(x => typeof x === 'string') : []);
+  } catch (e) { return new Set(); }
+}
+function _wsSaveHidden(set) {
+  try { localStorage.setItem(getProfileScopedKey(WS_HIDDEN_LS_KEY), JSON.stringify([...set])); } catch (e) {}
+}
+
+// Native dims: chipKey matches appState.filters.chips; `vals` returns the
+// chip-comparable raw values a trade carries (same keys filterChips tests).
+const _WS_NATIVE_DIMS = [
+  { chipKey: 'pair',         label: 'Pair',      vals: t => t.pair ? [t.pair] : [] },
+  { chipKey: 'setup',        label: 'Setup',     vals: t => {
+      const v = setupDetailMode ? (t.setupDetail || t.setup) : t.setup;
+      return v ? [v] : [];
+    }, disp: v => setupDetailMode ? v : (SETUP_SHORT[v] || v) },
+  { chipKey: 'session',      label: 'Session',   vals: t => t.session ? [t.session] : [], disp: v => SESSION_SHORT[v] || v },
+  { chipKey: 'day',          label: 'Day',       vals: t => t.day ? [t.day] : [], disp: v => DAY_FULL[v] || v },
+  { chipKey: 'hour',         label: 'Hour',      vals: t => t.hour != null ? [String(t.hour)] : [], disp: v => String(v).padStart(2, '0') + 'h' },
+  { chipKey: 'direction',    label: 'Direction', vals: t => t.direction ? [t.direction] : [] },
+  // Obstacles match case-insensitively in filterChips — group on the lowered
+  // key so "Wick" and "wick" are one segment.
+  { chipKey: 'obstacles',    label: 'M15 Obs',   vals: t => t.obstacles || [], ci: true },
+  { chipKey: 'h4obs',        label: 'H4 Obs',    vals: t => t.h4 || [], ci: true },
+  { chipKey: 'tradeType',    label: 'Type',      vals: t => t.tradeType || [] },
+  { chipKey: 'beManagement', label: 'BE Mgmt',   vals: t => t.beManagement || [] },
+  { chipKey: 'badFeeling',   label: 'Bad Feeling', vals: t => [t.badFeeling ? 'Yes' : 'No'] },
+];
+
+// Every Notion column that isn't already a declared Additional Filter lives
+// only in t.extras — scan those too, so the list covers all journal
+// properties, not just the ones promoted to sidebar filters. Values go through
+// the same expansion the custom-chip matcher uses (_customPropValues on a
+// transient prop), so an Exclude/Include on a row matches exactly the trades
+// counted in it. Skips columns that aren't categorical: URLs/files, dates,
+// numbers, and free text with too many distinct values (notes).
+function _wsExtrasDims(trades, props) {
+  const declared = new Set(props.map(p => String(p.notionSourceName || '').trim()));
+  const cols = new Map(); // column → { samples:[], isArray }
+  for (const t of trades) {
+    const ex = t.extras;
+    if (!ex) continue;
+    for (const k in ex) {
+      if (declared.has(k.trim())) continue;
+      const v = ex[k];
+      if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) continue;
+      let c = cols.get(k);
+      if (!c) { c = { samples: [], isArray: false }; cols.set(k, c); }
+      if (Array.isArray(v)) c.isArray = true;
+      if (c.samples.length < 40) c.samples.push(Array.isArray(v) ? v[0] : v);
+    }
+  }
+  const dims = [];
+  for (const [col, c] of cols) {
+    const inferred = typeof c.samples[0] === 'boolean' ? 'boolean' : _inferWidgetPropertyType(c.samples, col);
+    if (inferred === 'url/file' || inferred === 'date' || inferred === 'number' || inferred === 'unknown') continue;
+    const type = (c.isArray || inferred === 'multi-select') ? 'multi-select'
+      : inferred === 'boolean' ? 'checkbox' : 'select';
+    const prop = { type, notionSourceName: col };
+    if (type === 'select') {
+      const distinct = new Set();
+      for (const t of trades) { for (const v of _customPropValues(t, prop)) distinct.add(v); if (distinct.size > 40) break; }
+      if (distinct.size > 40) continue; // free text, not a category
+    }
+    dims.push({
+      chipKey: null, // resolved (and auto-declared as an Additional Filter) on Include/Exclude
+      cwDef: { field: col, fieldLabel: col, inferredType: type === 'checkbox' ? 'checkbox' : type },
+      label: col.trim(),
+      vals: t => _customPropValues(t, prop),
+      disp: type === 'checkbox' ? (v => v === 'true' ? 'Yes' : 'No') : null,
+    });
+  }
+  return dims;
+}
+
+function _wsBuildSegments(trades) {
+  const tpConfig = appState.ui.tpConfig;
+  const rOf = new Map();
+  for (const t of trades) rOf.set(t, computeEffectiveRR(t, tpConfig));
+  const dims = _WS_NATIVE_DIMS.slice();
+  const props = (typeof loadCustomProps === 'function') ? loadCustomProps() : [];
+  for (const p of props) {
+    dims.push({
+      chipKey: 'custom:' + p.key,
+      label: p.label || p.name || p.key,
+      vals: t => _customPropValues(t, p),
+      disp: p.type === 'checkbox' ? (v => v === 'true' ? 'Yes' : 'No') : null,
+    });
+  }
+  dims.push(..._wsExtrasDims(trades, props));
+  const segs = [];
+  for (const dim of dims) {
+    const groups = new Map();
+    for (const t of trades) {
+      const seen = new Set();
+      for (const raw of dim.vals(t)) {
+        if (raw == null || raw === '') continue;
+        const k = dim.ci ? String(raw).toLowerCase() : String(raw);
+        if (seen.has(k)) continue; // a trade counts once per segment
+        seen.add(k);
+        let g = groups.get(k);
+        if (!g) { g = { raw: String(raw), n: 0, r: 0, wins: 0, sumW: 0, sumL: 0, trades: [] }; groups.set(k, g); }
+        const r = rOf.get(t);
+        g.n++; g.r += r; g.trades.push(t);
+        if (r > 0) g.sumW += r; else if (r < 0) g.sumL += -r;
+        if (isWinner(t, tpConfig)) g.wins++;
+      }
+    }
+    for (const g of groups.values()) {
+      // A segment holding every trade can't be excluded without emptying the view.
+      if (g.n === trades.length) continue;
+      segs.push({
+        id: _wsSegId(dim.chipKey || ('extras:' + dim.cwDef.field.trim()), g.raw),
+        chipKey: dim.chipKey, dimLabel: dim.label, raw: g.raw, cwDef: dim.cwDef || null,
+        label: dim.disp ? dim.disp(g.raw) : g.raw,
+        n: g.n, r: g.r, avg: g.r / g.n, wr: g.wins / g.n * 100,
+        pf: g.sumL > 0 ? g.sumW / g.sumL : (g.sumW > 0 ? Infinity : 0),
+        trades: g.trades,
+      });
+    }
+  }
+  return segs;
+}
+
+function renderWorstSegments(trades) {
+  const list = document.getElementById('ws-list');
+  if (!list) return;
+  _wsBindOnce();
+  const minInput = document.getElementById('ws-min-input');
+  if (minInput && document.activeElement !== minInput) minInput.value = _wsState.min;
+  if (!trades.length) { renderWidgetEmptyState('ws-list'); return; }
+
+  const tpConfig = appState.ui.tpConfig;
+  const totalR = trades.reduce((s, t) => s + computeEffectiveRR(t, tpConfig), 0);
+  const hidden = _wsLoadHidden();
+  const all = _wsBuildSegments(trades);
+  for (const sg of all) sg.after = totalR - sg.r;
+  const byId = new Map(all.map(sg => [sg.id, sg]));
+  const sortDef = _WS_SORT[_wsState.sortKey] || _WS_SORT.count;
+  // Candidate pool = segments that drag the view down: Avg R per trade below
+  // the view's own Avg R. Not just negative ones — +2R over 100 trades is a
+  // poor segment when the view averages +0.3R/trade. Excluding any of them
+  // raises the view's expectancy.
+  const viewAvg = totalR / trades.length;
+  const isWeak = sg => sg.avg < viewAvg && sg.n >= _wsState.min;
+
+  // ── Selection ──
+  let picked;
+  if (_wsState.mode === 'fixed' && Array.isArray(_wsState.fixedIds)) {
+    // Frozen set: keep every frozen segment that still has trades in the view,
+    // even if a filter change made it profitable or pushed it under the min.
+    picked = _wsState.fixedIds.map(id => byId.get(id)).filter(Boolean);
+  } else {
+    const losing = all.filter(sg => isWeak(sg) && !hidden.has(sg.id));
+    const pickDef = sortDef.text ? _WS_SORT.count : sortDef; // A→Z picks by volume
+    picked = losing
+      .sort((a, b) => pickDef.worst * (pickDef.get(b) - pickDef.get(a)) || b.n - a.n)
+      .slice(0, 10);
+  }
+  const visible = picked.filter(sg => !hidden.has(sg.id));
+  const hiddenRows = (_wsState.mode === 'fixed' ? picked : all.filter(isWeak))
+    .filter(sg => hidden.has(sg.id));
+
+  // ── Display order ──
+  const dir = _wsState.sortDir === 'asc' ? 1 : -1;
+  const cmp = sortDef.text
+    ? (a, b) => dir * String(sortDef.get(a)).localeCompare(String(sortDef.get(b)))
+    : (a, b) => dir * (sortDef.get(a) - sortDef.get(b)) || b.n - a.n;
+  visible.sort(cmp);
+  hiddenRows.sort(cmp);
+
+  document.querySelectorAll('#ws-controls [data-ws-mode]').forEach(b =>
+    b.classList.toggle('active', b.dataset.wsMode === _wsState.mode));
+  const hidBtn = document.getElementById('ws-hidden-toggle');
+  if (hidBtn) {
+    hidBtn.textContent = `Hidden (${hiddenRows.length})`;
+    hidBtn.classList.toggle('active', _wsState.showHidden);
+    hidBtn.disabled = !hiddenRows.length && !_wsState.showHidden;
+  }
+  const shown = visible.map(sg => ({ sg, isHidden: false }))
+    .concat(_wsState.showHidden ? hiddenRows.map(sg => ({ sg, isHidden: true })) : []);
+  list._wsRows = shown.map(x => x.sg);
+  list._wsShownIds = visible.map(sg => sg.id);
+
+  if (!shown.length) {
+    list.innerHTML = `<div class="cw-table-empty">${_wsState.mode === 'fixed'
+      ? 'None of the frozen segments has trades in the current view.'
+      : `No segment below the view's average (${(viewAvg >= 0 ? '+' : '') + viewAvg.toFixed(2)}R/trade) with ≥ ${_wsState.min} trades.`}</div>`;
+    return;
+  }
+  const fmtR = v => (v >= 0 ? '+' : '') + v.toFixed(2) + 'R';
+  const fmtPF = v => !isFinite(v) ? '<span class="cw-pf-inf">∞</span>' : v.toFixed(2);
+  const maxAbs = Math.max(...shown.map(x => Math.abs(x.sg.r)), 0.0001);
+  const arrow = k => _wsState.sortKey !== k ? '' : (_wsState.sortDir === 'desc' ? ' ▼' : ' ▲');
+  const th = (key, text, cls, title) => `<th class="cw-th ${cls}${_wsState.sortKey === key ? ' is-active' : ''}" data-ws-sort-key="${key}" title="${title || 'Sort by ' + text}">${text}${arrow(key)}</th>`;
+  list.innerHTML = `
+    <div class="cw-table-scroll">
+      <table class="cw-table cw-table-bars ws-table" style="--cw-label-min:240px">
+        <thead><tr>
+          ${th('label', 'Segment', 'cw-th-label')}
+          ${th('total', 'Total R', 'cw-th-bar')}
+          ${th('wr',    'WR',      'cw-th-num')}
+          ${th('avg',   'Avg R',   'cw-th-num')}
+          ${th('pf',    'PF',      'cw-th-num')}
+          ${th('count', 'Vol',     'cw-th-num')}
+          ${th('after', 'If excluded', 'cw-th-num', 'Total R of the current view once this segment is excluded — sort by it')}
+        </tr></thead>
+        <tbody>
+          ${shown.map(({ sg, isHidden }, i) => {
+            const pct = (Math.abs(sg.r) / maxAbs * 100).toFixed(2);
+            const barColor = sg.r >= 0 ? 'var(--g)' : 'var(--r)';
+            const barBg = `linear-gradient(to right, color-mix(in srgb, ${barColor} 22%, transparent) 0 ${pct}%, transparent ${pct}% 100%)`;
+            return `
+          <tr class="cw-table-row${isHidden ? ' ws-row-hidden' : ''}" data-ws-idx="${i}"
+              title="Click to see the ${sg.n} trade${sg.n > 1 ? 's' : ''} · right-click to exclude or hide">
+            <td class="cw-td cw-td-label"><span class="ws-dim">${_escapeHtml(sg.dimLabel)}</span>${_escapeHtml(sg.label)}</td>
+            <td class="cw-td cw-td-num cw-td-bar" style="background:${barBg};color:${_cwTableTotalColor(sg.r)}">${fmtR(sg.r)}</td>
+            <td class="cw-td cw-td-num" style="color:${_cwTableWrColor(sg.wr)}">${sg.wr.toFixed(0)}%</td>
+            <td class="cw-td cw-td-num" style="color:${_cwTableAvgColor(sg.avg)}">${fmtR(sg.avg)}</td>
+            <td class="cw-td cw-td-num" style="color:${_cwTablePfColor(sg.pf)}">${fmtPF(sg.pf)}</td>
+            <td class="cw-td cw-td-num cw-td-count">${sg.n}</td>
+            <td class="cw-td cw-td-num" style="color:${_cwTableTotalColor(sg.after)}">${fmtR(sg.after)}</td>
+          </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+function _wsBindOnce() {
+  const ctrl = document.getElementById('ws-controls');
+  const list = document.getElementById('ws-list');
+  if (!ctrl || !list || ctrl._wsBound) return;
+  ctrl._wsBound = true;
+  ctrl.addEventListener('click', e => {
+    const m = e.target.closest('[data-ws-mode]');
+    if (m) {
+      const mode = m.dataset.wsMode === 'fixed' ? 'fixed' : 'dynamic';
+      if (mode === _wsState.mode) return;
+      _wsState.mode = mode;
+      // Freeze exactly what is on screen right now.
+      _wsState.fixedIds = mode === 'fixed' ? (list._wsShownIds || []).slice() : null;
+    } else if (e.target.closest('#ws-hidden-toggle')) {
+      _wsState.showHidden = !_wsState.showHidden;
+    } else return;
+    renderWorstSegments(getFiltered());
+  });
+  const minInput = document.getElementById('ws-min-input');
+  minInput?.addEventListener('change', () => {
+    const v = parseInt(minInput.value, 10);
+    _wsState.min = Number.isFinite(v) && v >= 1 ? Math.min(v, 999) : 10;
+    minInput.value = _wsState.min;
+    renderWorstSegments(getFiltered());
+  });
+  list.addEventListener('click', e => {
+    const th = e.target.closest('th[data-ws-sort-key]');
+    if (th) {
+      const key = th.dataset.wsSortKey;
+      if (_wsState.sortKey === key) _wsState.sortDir = _wsState.sortDir === 'desc' ? 'asc' : 'desc';
+      else { _wsState.sortKey = key; _wsState.sortDir = key === 'label' ? 'asc' : _wsWorstFirstDir(key); }
+      renderWorstSegments(getFiltered());
+      return;
+    }
+    const row = e.target.closest('tr[data-ws-idx]');
+    const sg = row && list._wsRows?.[+row.dataset.wsIdx];
+    if (!sg) return;
+    openWidgetDrawer(`${sg.dimLabel} — ${sg.label}`,
+      `${sg.n} trade${sg.n > 1 ? 's' : ''} · ${(sg.r >= 0 ? '+' : '') + sg.r.toFixed(2)}R`, sg.trades);
+  });
+  list.addEventListener('contextmenu', e => {
+    const row = e.target.closest('tr[data-ws-idx]');
+    const sg = row && list._wsRows?.[+row.dataset.wsIdx];
+    if (!sg) return;
+    e.preventDefault();
+    e.stopPropagation();
+    _wsShowContextMenu(sg, e);
+  });
+}
+
+// Right-click menu on a row: Exclude (dashboard-wide filter) or Hide (this list only).
+function _wsShowContextMenu(sg, event) {
+  _closeBarContextMenu();
+  const isHidden = _wsLoadHidden().has(sg.id);
+  const menu = document.createElement('div');
+  menu.id = 'bar-ctx-menu';
+  menu.className = 'layout-slot-menu';
+  menu.innerHTML = `
+    <div style="padding:4px 12px 3px;font-size:9px;color:var(--dim);letter-spacing:.5px;text-transform:uppercase">${_escapeHtml(sg.dimLabel + ' · ' + sg.label)}</div>
+    <div class="layout-slot-menu-sep"></div>
+    <button class="layout-slot-menu-item bcm-include" type="button" data-act="include">
+      <span class="lsm-icon">＋</span><span>Include</span>
+    </button>
+    <button class="layout-slot-menu-item bcm-exclude" type="button" data-act="exclude">
+      <span class="lsm-icon">−</span><span>Exclude</span>
+    </button>
+    <button class="layout-slot-menu-item" type="button" data-act="${isHidden ? 'unhide' : 'hide'}">
+      <span class="lsm-icon">${isHidden ? '◉' : '○'}</span><span>${isHidden ? 'Unhide' : 'Hide from this list'}</span>
+    </button>
+  `;
+  document.body.appendChild(menu);
+  const mw = menu.offsetWidth, mh = menu.offsetHeight;
+  let left = event.clientX, top = event.clientY;
+  if (left + mw > window.innerWidth - 8) left = window.innerWidth - mw - 8;
+  if (top + mh > window.innerHeight - 8) top = event.clientY - mh - 4;
+  menu.style.left = Math.max(8, left) + 'px';
+  menu.style.top  = Math.max(8, top)  + 'px';
+
+  const cleanup = () => {
+    document.removeEventListener('click', closeHandler, true);
+    document.removeEventListener('keydown', escHandler);
+    window.removeEventListener('scroll', _closeBarContextMenu, true);
+  };
+  const closeHandler = ev => {
+    if (!ev.target.closest('#bar-ctx-menu')) { _closeBarContextMenu(); cleanup(); }
+  };
+  const escHandler = ev => {
+    if (ev.key === 'Escape') { _closeBarContextMenu(); cleanup(); }
+  };
+  menu.addEventListener('click', ev => {
+    const btn = ev.target.closest('.layout-slot-menu-item');
+    if (!btn) return;
+    _closeBarContextMenu();
+    cleanup();
+    const act = btn.dataset.act;
+    if (act === 'exclude' || act === 'include') { _wsApplyChip(sg, act); return; }
+    const hidden = _wsLoadHidden();
+    if (act === 'hide') hidden.add(sg.id); else hidden.delete(sg.id);
+    _wsSaveHidden(hidden);
+    renderWorstSegments(getFiltered());
+  });
+  setTimeout(() => {
+    document.addEventListener('click', closeHandler, true);
+    document.addEventListener('keydown', escHandler);
+    window.addEventListener('scroll', _closeBarContextMenu, true);
+  }, 0);
+}
+
+// Same mutation as the bar context menu's Include / Exclude branches
+// (_showBarContextMenu). Undeclared Notion columns are auto-declared as an
+// Additional Filter first (_cwEnsureFilterableChipKey), exactly like a
+// right-click on a Create Widget table row.
+function _wsApplyChip(sg, act) {
+  const chipKey = sg.chipKey || (sg.cwDef ? _cwEnsureFilterableChipKey(sg.cwDef) : null);
+  if (!chipKey) return;
+  const rawKey = sg.raw;
+  let entry = _resolveChipEntry(chipKey);
+  if (!entry && chipKey.startsWith('custom:')) {
+    entry = appState.filters.customChips[chipKey.slice(7)] = {
+      mode: 'neutral', included: new Set(), excluded: new Set(),
+      includedFromPreset: new Set(), excludedFromPreset: new Set(), matchMode: 'any',
+    };
+  }
+  if (!entry) return;
+  invalidateFilterCache();
+  if (act === 'include') {
+    entry.excluded.delete(rawKey);
+    entry.excludedFromPreset?.delete(rawKey);
+    entry.included.add(rawKey);
+    if (entry.mode === 'neutral') entry.mode = 'include';
+  } else {
+    entry.included.delete(rawKey);
+    entry.includedFromPreset?.delete(rawKey);
+    entry.excluded.add(rawKey);
+    if (entry.mode === 'neutral') entry.mode = 'exclude';
+  }
+  _syncChipModeButtons(chipKey);
+  if (typeof _refreshAllChipDisplays === 'function') _refreshAllChipDisplays();
+  _syncLiveSlotFromActiveChips();
+  if (typeof refreshLiveFilterIndicator === 'function') refreshLiveFilterIndicator();
+  if (typeof openTunePanel === 'number') buildTunePanel(openTunePanel);
+  render();
+}
+
 function renderCharts(filtered, stats) {
   syncMonthlyModeUi();
 
@@ -36562,6 +36971,7 @@ function renderCharts(filtered, stats) {
   renderBars('bars-pair', groupByEV(filtered, t => t.pair), absMax, false, 'pair');
   renderObsBars(filtered);
   renderH4ObsBars(filtered);
+  renderWorstSegments(filtered);
 }
 
 function renderTables(filtered) {
@@ -47241,6 +47651,7 @@ const GLOBAL_OVERVIEW_LAYOUT = {
   'w-recovery':         {x:0, y:479, w:6,  h:51, minW:2, minH:14},
   'w-streak-analytics': {x:6, y:479, w:6,  h:51, minW:2, minH:14},
   'w-tradelog':         {x:0, y:530, w:12, h:51, minW:4, minH:16},
+  'w-worst':            {x:0, y:581, w:12, h:44, minW:4, minH:20},
 };
 // Concurrent Positions — its own section, split into 3 widgets so each part
 // (KPIs / distribution / Gantt+band timeline) can be moved & resized alone.
@@ -48099,7 +48510,7 @@ const _MS_COLUMN_COUNT = 12;
 function _msGetWidgetIcon(id) {
   const KIND_BY_ID = {
     'w-setup':'bars', 'w-pair':'bars', 'w-session':'bars', 'w-day':'bars',
-    'w-hour':'bars',  'w-m15':'bars',  'w-h4':'bars',      'w-pair-session':'bars',
+    'w-hour':'bars',  'w-m15':'bars',  'w-h4':'bars',      'w-pair-session':'bars', 'w-worst':'bars',
     'w-heatmap':'heatmap', 'w-calendar':'heatmap',
     'w-equity':'line', 'w-recovery':'line', 'w-streak-analytics':'line',
     'w-optimal-rr':'line', 'w-montecarlo':'line', 'w-prop-optimizer':'line',
