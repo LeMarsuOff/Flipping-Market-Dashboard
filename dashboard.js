@@ -21482,7 +21482,14 @@ function drawMonthly(trades) {
     ctx.measureText('avg').width,
     ctx.measureText(_avgValStr).width
   ));
-  const pad = {t:14, r:10, b:20, l: Math.max(42, _avgLblW + 8)};
+  // Negative bars carry their value label BELOW the bar end (+10px). Without
+  // extra bottom room the deepest red bar's label lands on the x-axis month
+  // label. Reserve a label row whenever a negative value label can be drawn.
+  const _hasNegLbl = !isVolume && N <= 24 && (appState.ui.monthlyMode === 'stacked'
+    ? months.some(m => monthly[m].sl + monthly[m].besl < 0)
+    : months.some(m => monthly[m].r < 0));
+  const pad = {t:14, r:10, b: _hasNegLbl ? 34 : 20, l: Math.max(42, _avgLblW + 8)};
+  const _xLblY = H - 8; // x-axis label baseline — fixed, independent of pad.b
   const cW = W - pad.l - pad.r;
   const cH = H - pad.t - pad.b;
   const xS = cW / N;
@@ -21671,12 +21678,15 @@ function drawMonthly(trades) {
     if (si >= 0) {
       const sx = toX(si);
       const d  = monthly[appState.ui.monthlySelectedMonth];
+      // Net mode: a losing month's bar hangs below zero, so d.r feeds the
+      // negative side (previously it was forced into posTotal → the frame
+      // collapsed to a 2px sliver on the zero line for red bars).
       const posTotal = isVolume
         ? d.n
-        : (appState.ui.monthlyMode === 'stacked' ? d.tp + d.betp : d.r);
+        : (appState.ui.monthlyMode === 'stacked' ? d.tp + d.betp : Math.max(0, d.r));
       const negTotal = isVolume
         ? 0
-        : (appState.ui.monthlyMode === 'stacked' ? d.sl + d.besl : 0);
+        : (appState.ui.monthlyMode === 'stacked' ? d.sl + d.besl : Math.min(0, d.r));
       const yTop = posTotal > 0 ? toYz(posTotal) : (negTotal < 0 ? y0 : y0 - 1);
       const yBot = negTotal < 0 ? toYz(negTotal) : (posTotal > 0 ? y0 : y0 + 1);
       const rH   = Math.abs(yBot - yTop) || 2;
@@ -21804,7 +21814,7 @@ function drawMonthly(trades) {
   ctx.fillStyle = cDim;
   ctx.font = `${_fsLabel} DM Mono`; ctx.textAlign = 'center';
   months.forEach((m,i) => {
-    if(N <= 24 || i%2===0) ctx.fillText(m.slice(2), toX(i), H-pad.b+12);
+    if(N <= 24 || i%2===0) ctx.fillText(m.slice(2), toX(i), _xLblY);
   });
 
   // ── Tooltip interaction ──
@@ -21882,6 +21892,116 @@ function drawMonthly(trades) {
       }
     }
   });
+
+  // ── Right-click: Include / Exclude the month ──
+  bindManagedEvent(canvas, '_managedCtxMenu', 'contextmenu', function(e) {
+    const rect = canvas.getBoundingClientRect();
+    const mx   = e.clientX - rect.left;
+    for (let i = 0; i < N; i++) {
+      if (Math.abs(mx - toX(i)) <= bw / 2 + 2) {
+        // Empty month: nothing to filter — unless it's empty BECAUSE of a month
+        // group, in which case the menu must open so it can be removed.
+        if (!monthly[months[i]].n
+          && !_findMonthGroup(months[i], 'exclude')
+          && !_findMonthGroup(months[i], 'include')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        _showMonthContextMenu(months[i], e);
+        return;
+      }
+    }
+  });
+}
+
+// Month filter = a grouped filter on `date` between the month's first and last
+// day. No native "month" chip exists (months are otherwise filtered by the date
+// range), so this reuses the grouped-filter pipeline: it persists in the preset
+// live slot, shows up in the Grouped Filters sidebar, and can be muted/removed
+// there like any other group. Groups are tagged with `label = 'Month YYYY-MM'`
+// so the menu can recognise and toggle the one it created.
+function _monthGroupLabel(month) { return 'Month ' + month; }
+function _monthDateBounds(month) {
+  const [y, m] = month.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return { min: month + '-01', max: month + '-' + String(last).padStart(2, '0') };
+}
+function _findMonthGroup(month, mode) {
+  const label = _monthGroupLabel(month);
+  return _gfGetGroups().find(g => g.label === label && g.mode === mode) || null;
+}
+
+function _showMonthContextMenu(month, event) {
+  _closeBarContextMenu();
+  const incG = _findMonthGroup(month, 'include');
+  const excG = _findMonthGroup(month, 'exclude');
+  const isIncluded = !!incG, isExcluded = !!excG;
+
+  const menu = document.createElement('div');
+  menu.id = 'bar-ctx-menu';
+  menu.className = 'layout-slot-menu';
+  menu.innerHTML = `
+    <div style="padding:4px 12px 3px;font-size:9px;color:var(--dim);letter-spacing:.5px;text-transform:uppercase">${_escapeHtml(month)}</div>
+    <div class="layout-slot-menu-sep"></div>
+    <button class="layout-slot-menu-item bcm-include${isIncluded ? ' bcm-active' : ''}" type="button" data-act="include">
+      <span class="lsm-icon">＋</span><span>${isIncluded ? 'Remove Include' : 'Include'}</span>
+    </button>
+    <button class="layout-slot-menu-item bcm-exclude${isExcluded ? ' bcm-active' : ''}" type="button" data-act="exclude">
+      <span class="lsm-icon">−</span><span>${isExcluded ? 'Remove Exclude' : 'Exclude'}</span>
+    </button>
+  `;
+  document.body.appendChild(menu);
+
+  const mw = menu.offsetWidth, mh = menu.offsetHeight;
+  let left = event.clientX, top = event.clientY;
+  if (left + mw > window.innerWidth - 8) left = window.innerWidth - mw - 8;
+  if (top + mh > window.innerHeight - 8) top = event.clientY - mh - 4;
+  menu.style.left = Math.max(8, left) + 'px';
+  menu.style.top  = Math.max(8, top)  + 'px';
+
+  menu.addEventListener('click', ev => {
+    const btn = ev.target.closest('.layout-slot-menu-item');
+    if (!btn) return;
+    const act = btn.dataset.act;
+    _closeBarContextMenu();
+    cleanup();
+    const groups = _gfGetGroups();
+    const drop = g => { const k = groups.indexOf(g); if (k >= 0) groups.splice(k, 1); };
+    const already = act === 'include' ? incG : excG;
+    if (already) {
+      drop(already);                       // toggle off
+    } else {
+      drop(act === 'include' ? excG : incG); // include ⟂ exclude for the same month
+      _gfBumpIdCounterFromGroups(groups);
+      const { min, max } = _monthDateBounds(month);
+      groups.push({
+        id: _gfMakeId(),
+        mode: act === 'include' ? 'include' : 'exclude',
+        label: _monthGroupLabel(month),
+        enabled: true,
+        conditions: [{ dim: 'date', op: 'between', min, max }],
+      });
+    }
+    // The selected-month frame would point at a month that may now be gone.
+    appState.ui.monthlySelectedMonth = null;
+    _gfPersistAndRender();
+  });
+
+  const closeHandler = ev => {
+    if (!ev.target.closest('#bar-ctx-menu')) { _closeBarContextMenu(); cleanup(); }
+  };
+  const escHandler = ev => {
+    if (ev.key === 'Escape') { _closeBarContextMenu(); cleanup(); }
+  };
+  const cleanup = () => {
+    document.removeEventListener('click', closeHandler, true);
+    document.removeEventListener('keydown', escHandler);
+    window.removeEventListener('scroll', _closeBarContextMenu, true);
+  };
+  setTimeout(() => {
+    document.addEventListener('click', closeHandler, true);
+    document.addEventListener('keydown', escHandler);
+    window.addEventListener('scroll', _closeBarContextMenu, true);
+  }, 0);
 }
 
 // ══════════════════════════════════════════════════════
