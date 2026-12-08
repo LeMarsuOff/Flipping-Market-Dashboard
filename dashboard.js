@@ -51436,7 +51436,32 @@ function _svRenderBarSlots(trades) {
       head.title = `${sel.label} Performance`;
     }
     renderBars(dom.containerId, _svPrettyBarLabels(_svBarSlotData(sel, trades), sel), 1.8, true, sel.key === 'setup' ? 'setup' : sel.key);
+    _svFitBarLabelCol(document.getElementById(dom.containerId));
   });
+}
+
+// Size each slot's label column to its widest label instead of a fixed width.
+// The fixed columns (left 60px, right 180px) were tuned for Pair / Setup; once
+// the gear lets either slot show any property, short labels ("Monday") left the
+// right slot's track ~40px wide, and long labels in the left slot truncated.
+// Capped at 45% of the row so the track always keeps most of the width; labels
+// past the cap still ellipsize via .bar-label.
+function _svFitBarLabelCol(container) {
+  if (!container) return;
+  const labels = container.querySelectorAll('.bar-row .bar-label');
+  if (!labels.length) { container.style.removeProperty('--sv-bar-lbl'); return; }
+  // Measure the text itself (Range box), not the cell: scrollWidth never goes
+  // below the current column width, so it can only grow the column, not shrink it.
+  let widest = 0;
+  const range = document.createRange();
+  labels.forEach(l => {
+    range.selectNodeContents(l);
+    widest = Math.max(widest, range.getBoundingClientRect().width);
+  });
+  const rowW = container.querySelector('.bar-row')?.clientWidth || 0;
+  const cap  = rowW > 0 ? Math.floor(rowW * 0.45) : 180;
+  const w    = Math.max(40, Math.min(cap, Math.ceil(widest) + 4));
+  container.style.setProperty('--sv-bar-lbl', w + 'px');
 }
 
 function _svChartsPopover() { return document.getElementById('sv-charts-popover'); }

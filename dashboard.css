@@ -13743,17 +13743,19 @@ body.ms-sidebar-open .view-tabs {
   flex-direction: column;
   gap: 4px;
 }
-/* Pair labels are short (currency codes) — narrow label column so the bar
+/* Label column width = --sv-bar-lbl, set per slot by _svFitBarLabelCol (widest
+   label, capped at 45% of the row). The px values are only fallbacks.
+   Pair labels are short (currency codes) — narrow label column so the bar
    row hugs the left edge of the (now-narrower) pair widget. */
 #sv-bars-pair .bar-row {
-  grid-template-columns: 60px 1fr 70px;
+  grid-template-columns: var(--sv-bar-lbl, 60px) 1fr 70px;
 }
 /* Setup labels can be long ("External Confirmation - Type X"). 180px is a
    compromise: the longest names truncate by a few characters at the user's
    typography size, but the bar track keeps a usable width when pair / setup
    share the same widget width. */
 #sv-bars-setup .bar-row {
-  grid-template-columns: 180px 1fr 70px;
+  grid-template-columns: var(--sv-bar-lbl, 180px) 1fr 70px;
 }
 
 /* ── Compact mode: hide mini-chart bar when the tile is too narrow ──
