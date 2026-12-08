@@ -52224,7 +52224,10 @@ function _svDrawEquity(trades) {
   const H = wrap.getBoundingClientRect().height || wrap.offsetHeight || 140;
   if (W < 10 || H < 10) return;
 
-  const dpr = devicePixelRatio || 1;
+  // Copy Image renders the panel at 2× (exportShareView `scale`). The canvas
+  // is cloned as a bitmap, so it needs ≥2× backing pixels or it gets upscaled
+  // and blurry on 1× screens.
+  const dpr = _svExporting ? Math.max(2, devicePixelRatio || 1) : (devicePixelRatio || 1);
   canvas.style.width  = W + 'px';
   canvas.style.height = H + 'px';
   canvas.width  = Math.round(W * dpr);
@@ -52511,15 +52514,24 @@ function _svRenderCalAnnual(trades, selectedYear) {
   const cR     = tc('--r') || '#e05a72';
   const maxAbs = Math.max(_svCalYearMap[year]?.maxAbs || 0, 0.01);
 
+  // Month totals first, so each month's P&L bar is scaled against the
+  // year's biggest month (the monthly P&L view, folded into the calendar).
+  const moStats = [];
+  for (let mo = 0; mo < 12; mo++) {
+    const moPrefix = year + '-' + String(mo + 1).padStart(2, '0');
+    const moTrades = (_svCalYearMap[year]?.months?.[moPrefix]?.trades) || [];
+    const r = moTrades.reduce((s, t) => s + (Number(computeEffectiveRR(t, appState.ui.tpConfig)) || 0), 0);
+    moStats.push({ r, n: moTrades.length });
+  }
+  const moMaxAbs = Math.max(0.01, ...moStats.map(s => Math.abs(s.r)));
+
   let html = '<div class="sv-cal-annual-grid">';
 
   for (let mo = 0; mo < 12; mo++) {
     const daysInMonth = new Date(parseInt(year, 10), mo + 1, 0).getDate();
     const firstDow    = (new Date(parseInt(year, 10), mo, 1).getDay() + 6) % 7;
-    const moPrefix    = year + '-' + String(mo + 1).padStart(2, '0');
-    const moTrades    = (_svCalYearMap[year]?.months?.[moPrefix]?.trades) || [];
-    const moR         = moTrades.reduce((s, t) => s + (Number(computeEffectiveRR(t, appState.ui.tpConfig)) || 0), 0);
-    const moN         = moTrades.length;
+    const moR         = moStats[mo].r;
+    const moN         = moStats[mo].n;
     const moCol       = moR >= 0 ? cG : cR;
 
     html += '<div class="sv-cal-mini-month">';
@@ -52529,6 +52541,8 @@ function _svRenderCalAnnual(trades, selectedYear) {
       html += '<span class="sv-cal-mini-total" style="--sv-cal-total:' + moCol + '">' + (moR >= 0 ? '+' : '') + moR.toFixed(1) + 'R</span>';
     }
     html += '</div>';
+    const barPct = moN > 0 ? Math.max(2, Math.round(Math.abs(moR) / moMaxAbs * 100)) : 0;
+    html += '<div class="sv-cal-mini-bar"><span class="sv-cal-mini-bar-fill" style="width:' + barPct + '%;--sv-cal-bar:' + moCol + '"></span></div>';
     html += '<div class="sv-cal-mini-days">';
     html += _svRenderCalDayHeaders();
     for (let i = 0; i < firstDow; i++) html += '<div class="sv-cal-mini-day sv-cal-mini-day-blank"></div>';

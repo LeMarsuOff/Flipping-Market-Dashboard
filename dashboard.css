@@ -13235,6 +13235,21 @@ body.ms-sidebar-open .view-tabs {
   font-weight: 800;
   color: var(--sv-cal-total, var(--body));
 }
+/* Monthly P&L bar: month R relative to the year's biggest month. */
+.sv-cal-mini-bar {
+  flex-shrink: 0;
+  height: 4px;
+  margin: 1px 2px 3px;
+  border-radius: 2px;
+  background: var(--bg3);
+  overflow: hidden;
+}
+.sv-cal-mini-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--sv-cal-bar, var(--dim));
+}
 .sv-cal-mini-days {
   display: grid;
   grid-template-columns: repeat(7, 1fr);

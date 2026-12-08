@@ -921,3 +921,11 @@ Three sub-decisions, each cleared with Max:
 **Rationale:** Max wants the weak segments of his whole journal in one place, including Notion properties never promoted to sidebar filters, and including positive-but-poor ones (+2R over 100 trades). "Below the view's average" is the rule under which excluding a segment always raises expectancy.
 
 **Consequence:** Any new native chip dim must be added to `_WS_NATIVE_DIMS` to appear in the widget. Hidden segments are per device until `worstSegHidden_v1` is added to the sync key prefixes.
+
+### 2026-12-08 — Share view: no extra widget rows; canvases draw at ≥2× during Copy Image
+
+**Decision:** The Share view grid (date, stats, Equity | Calendar, Pair | Setup) stays fixed. Monthly P&L is shown inside the annual calendar as a thin bar under each month name (length = |month R| / best month of the year), not as its own widget. Any canvas in the Share view draws at `max(2, devicePixelRatio)` while `_svExporting` is true.
+
+**Rationale:** Two separate Monthly P&L widgets (under Equity, then above the Calendar) were rejected by Max: shrinking the other widgets made the layout look messy. dom-to-image clones a canvas as a bitmap at its backing resolution and then applies `scale: 2`, so a 1× canvas came out blurry while DOM text and the calendar stayed sharp.
+
+**Consequence:** New Share-view content should fit inside an existing widget before a new grid row is considered. Any new Share-view canvas must use the same `_svExporting` DPR rule or it will be blurry in the PNG.
