@@ -13212,7 +13212,11 @@ body.ms-sidebar-open .view-tabs {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 1px 2px;
+  /* Right padding bumped 2px→8px: dom-to-image falls back from 'Anybody'
+     to sans-serif (~10% wider glyphs) which pushes the "R" of month
+     totals like "+16.0R" past the 2px buffer and clips it. 8px gives
+     enough clearance without visually shifting the layout. */
+  padding: 1px 8px 1px 2px;
 }
 .sv-cal-mini-title {
   font-family: 'DM Mono', monospace;
