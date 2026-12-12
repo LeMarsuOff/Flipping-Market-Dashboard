@@ -13835,6 +13835,48 @@ function createPreset() {
   refreshPresetCompareDropdowns();
 }
 
+// Copy a preset (definition + snapshot + overrides + live slot) into the next
+// free id, placed right below the source, then switch to it like createPreset.
+function duplicatePreset(srcId) {
+  const src = PRESETS.find(p => p.id === srcId);
+  if (!src) return;
+  const id = _nextPresetId();
+  if (id < 0) {
+    alert(`Maximum ${PRESET_MAX} presets allowed.`);
+    return;
+  }
+  // The source's unsaved live chips only live in appState while it is active.
+  if (appState.presets.activeId === srcId) _syncLiveSlotFromActiveChips();
+  const clone = v => v instanceof Set ? new Set(v)
+    : Array.isArray(v) ? v.map(clone)
+    : (v && typeof v === 'object') ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clone(x)]))
+    : v;
+
+  const srcOrder = typeof src.order === 'number' ? src.order : 0;
+  PRESETS.forEach(p => { if (typeof p.order === 'number' && p.order > srcOrder) p.order += 1; });
+  const copy = clone(src);
+  copy.id = id;
+  copy.order = srcOrder + 1;
+  copy.label = `${src.label || 'Preset'} (copy)`;
+  PRESETS.push(copy);
+  PRESETS.sort((a, b) => a.order - b.order);
+
+  presetSnapshots[id] = clone(presetSnapshots[srcId] || _blankSnapshot());
+  if (presetOverrides[srcId]) presetOverrides[id] = clone(presetOverrides[srcId]);
+  const srcLive = presetLiveFilters[_liveKey(srcId)];
+  if (srcLive) presetLiveFilters[_liveKey(id)] = clone(srcLive);
+  else delete presetLiveFilters[_liveKey(id)];
+
+  savePresetsList();
+  savePresetSnapshots();
+  savePresetOverrides();
+  savePresetLiveFilters();
+  renderPresetList();
+  try { applyPreset(id); } catch (e) { console.warn('[duplicatePreset] applyPreset failed:', e?.message || e); }
+  refreshPresetCompareDropdowns();
+  renderMobilePresetControls();
+}
+
 function renamePreset(id) {
   const preset = PRESETS.find(p => p.id === id);
   if (!preset) return;
@@ -44841,7 +44883,6 @@ function _initFilterSortables() {
 function _syncFilterSortablesEnabled() {
   if (_filtersNativeSortable) _filtersNativeSortable.option('disabled', !_editMode);
   if (_filtersCustomSortable) _filtersCustomSortable.option('disabled', !_editMode);
-  if (_presetSortable)        _presetSortable.option('disabled', !_editMode);
 }
 
 let _presetSortable = null;
@@ -44859,6 +44900,8 @@ function _persistPresetOrderFromDOM() {
   PRESETS.sort((a, b) => a.order - b.order);
   savePresetsList();
   renderPresetList();
+  syncPresetSelectionState(appState.presets.activeId);
+  if (typeof refreshLiveFilterIndicator === 'function') refreshLiveFilterIndicator();
   if (typeof renderMobilePresetControls === 'function') renderMobilePresetControls();
   refreshPresetCompareDropdowns();
 }
@@ -44868,16 +44911,31 @@ function _initPresetSortable() {
   if (window.innerWidth < 768) return;
   const listEl = document.getElementById('preset-list');
   if (!listEl || _presetSortable) return;
+  // Always enabled (no Layout Edit mode needed). The ⚙ button and rename
+  // textareas are filtered out so a press there never turns into a drag.
   _presetSortable = Sortable.create(listEl, {
     handle: '.preset-btn-wrap',
     animation: 150,
-    disabled: !_editMode,
     draggable: '.preset-row[data-preset-id]',
-    filter: '.preset-row-add',
+    filter: '.preset-row-add, .preset-tune-btn, .preset-edit-textarea',
+    preventOnFilter: false,
     ghostClass: 'sortable-ghost',
     chosenClass: 'sortable-chosen',
-    onEnd: _persistPresetOrderFromDOM,
+    onStart: _collapseTunePanelsForDrag,
+    onEnd: evt => { if (evt.oldIndex !== evt.newIndex) _persistPresetOrderFromDOM(); },
   });
+}
+
+// A dragged row must stay compact: fold any open Tune panel before the drag.
+function _collapseTunePanelsForDrag() {
+  if (typeof openTunePanel === 'number') {
+    if (normalizePoModes(openTunePanel)) savePresetOverrides();
+    if (_poPendingDeleteId === openTunePanel) _poPendingDeleteId = null;
+    openTunePanel = null;
+  }
+  document.querySelectorAll('#preset-list .preset-override-panel.open').forEach(p => p.classList.remove('open'));
+  document.querySelectorAll('#preset-list .preset-tune-btn.open').forEach(b => b.classList.remove('open'));
+  if (typeof refreshLiveFilterIndicator === 'function') refreshLiveFilterIndicator();
 }
 
 function renderCustomFilterChips() {
@@ -46376,6 +46434,17 @@ function _poShowPresetContextMenu(id, x, y) {
   });
   menu.appendChild(itemEdit);
 
+  const itemDup = document.createElement('div');
+  itemDup.className = 'po-ctx-menu-item';
+  itemDup.textContent = '⧉ Duplicate';
+  itemDup.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    menu.remove();
+    duplicatePreset(id);
+  });
+  menu.appendChild(itemDup);
+
   const itemDel = document.createElement('div');
   itemDel.className = 'po-ctx-menu-item po-ctx-menu-item--danger';
   itemDel.textContent = '✕ Delete';
@@ -46412,7 +46481,7 @@ function handlePoFieldContextMenu(e) {
       return;
     }
   }
-  const target = e.target.closest('.preset-name, .preset-desc');
+  const target = e.target.closest('#preset-list .preset-btn-wrap');
   if (!target) return;
   // If a textarea is already inside, fall back to the native menu.
   if (target.querySelector('textarea')) return;
