@@ -929,3 +929,11 @@ Three sub-decisions, each cleared with Max:
 **Rationale:** Two separate Monthly P&L widgets (under Equity, then above the Calendar) were rejected by Max: shrinking the other widgets made the layout look messy. dom-to-image clones a canvas as a bitmap at its backing resolution and then applies `scale: 2`, so a 1× canvas came out blurry while DOM text and the calendar stayed sharp.
 
 **Consequence:** New Share-view content should fit inside an existing widget before a new grid row is considered. Any new Share-view canvas must use the same `_svExporting` DPR rule or it will be blurry in the PNG.
+
+### 2026-12-12 — Search bar filter is a session-only pipeline stage, outside appState and presets
+
+**Decision:** The view-tabs search bar keeps its terms in module-level state (`_srchTerms`, each `{key, value, mode}`), not in `appState.filters` nor in preset snapshots/live slots. `filterSearch` runs right after `filterTemporal` in `_getContextFiltered` and `getFilteredForORR`, and its state is part of `_filterStateKey`. Same property = OR, different properties = AND, Exclude drops any trade carrying the value. Months are matched on the month number across all years.
+
+**Rationale:** Max chose a temporary filter that never touches his presets or sidebar chips. Keeping it out of `appState` respects the "appState schema is sacred" rule and avoids any migration of preset storage. Months have no native chip, so a separate stage was needed anyway.
+
+**Consequence:** Search terms are lost on reload by design. Any new filtered path that should honour the search must call `filterSearch` too (Preset Compare and tune-panel previews deliberately ignore it).
