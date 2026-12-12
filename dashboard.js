@@ -16003,18 +16003,23 @@ function _srchSuggest(query, limit = 12) {
 }
 
 function _srchStateKey() {
-  return _srchTerms.map(x => x.key + '=' + x.value).sort().join(',');
+  return _srchTerms.map(x => (x.mode === 'exclude' ? '-' : '+') + x.key + '=' + x.value).sort().join(',');
 }
 
+// Include terms: OR within a property, AND across properties.
+// Exclude terms: a trade carrying any excluded value is dropped.
 function filterSearch(trades) {
   if (!_srchTerms.length) return trades;
-  const byKey = new Map();
+  const inc = new Map(), exc = new Map();
   for (const x of _srchTerms) {
-    if (!byKey.has(x.key)) byKey.set(x.key, new Set());
-    byKey.get(x.key).add(x.value);
+    const m = x.mode === 'exclude' ? exc : inc;
+    if (!m.has(x.key)) m.set(x.key, new Set());
+    m.get(x.key).add(x.value);
   }
-  const groups = [...byKey];
-  return trades.filter(t => groups.every(([key, wanted]) => _srchValues(t, key).some(v => wanted.has(v))));
+  const incG = [...inc], excG = [...exc];
+  return trades.filter(t =>
+    incG.every(([key, wanted]) => _srchValues(t, key).some(v => wanted.has(v))) &&
+    !excG.some(([key, banned]) => _srchValues(t, key).some(v => banned.has(v))));
 }
 
 let _srchActive = 0;   // highlighted suggestion index
@@ -16028,7 +16033,7 @@ function _srchApply() {
 
 function _srchAddTerm(e) {
   if (!e || _srchTerms.some(x => x.key === e.key && x.value === e.value)) return;
-  _srchTerms.push({ key: e.key, value: e.value, label: e.label, dimLabel: e.dimLabel });
+  _srchTerms.push({ key: e.key, value: e.value, label: e.label, dimLabel: e.dimLabel, mode: 'include' });
   const input = document.getElementById('vt-search-input');
   if (input) input.value = '';
   _srchCloseMenu();
@@ -16044,13 +16049,54 @@ function _srchRenderTerms() {
   const host = document.getElementById('vt-search-terms');
   if (!host) return;
   host.innerHTML = _srchTerms.map((x, i) =>
-    `<span class="vt-search-term" title="${_escAttr(x.dimLabel + ' · ' + x.label)}">` +
+    `<span class="vt-search-term${x.mode === 'exclude' ? ' is-exclude' : ''}" data-srch-term="${i}" title="${_escAttr((x.mode === 'exclude' ? 'Excluded: ' : 'Included: ') + x.dimLabel + ' · ' + x.label + ' — right-click to ' + (x.mode === 'exclude' ? 'include' : 'exclude'))}">` +
       `<span class="vt-search-term-dim">${_escapeHtml(x.dimLabel)}</span>${_escapeHtml(x.label)}` +
       `<button type="button" class="vt-search-term-x" data-srch-rm="${i}" title="Remove">✕</button></span>`
   ).join('');
   host.scrollLeft = host.scrollWidth;
   document.getElementById('vt-search-clear')?.classList.toggle('is-hidden', !_srchTerms.length);
   document.getElementById('vt-search-box')?.classList.toggle('has-terms', _srchTerms.length > 0);
+}
+
+// Right-click on a pill: flip Include ↔ Exclude, or remove it.
+function _srchShowTermMenu(i, x, y) {
+  const term = _srchTerms[i];
+  if (!term) return;
+  document.getElementById('po-ctx-menu')?.remove();
+  const menu = document.createElement('div');
+  menu.className = 'po-ctx-menu';
+  menu.id = 'po-ctx-menu';
+  const isExc = term.mode === 'exclude';
+  const items = [
+    [isExc ? '＋ Include' : '− Exclude', '', () => { term.mode = isExc ? 'include' : 'exclude'; _srchApply(); }],
+    ['✕ Remove', ' po-ctx-menu-item--danger', () => _srchRemoveTerm(i)],
+  ];
+  for (const [text, cls, fn] of items) {
+    const it = document.createElement('div');
+    it.className = 'po-ctx-menu-item' + cls;
+    it.textContent = text;
+    it.addEventListener('mousedown', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      menu.remove();
+      fn();
+    });
+    menu.appendChild(it);
+  }
+  document.body.appendChild(menu);
+  const mw = menu.offsetWidth;
+  menu.style.left = Math.max(8, Math.min(x, window.innerWidth - mw - 8)) + 'px';
+  menu.style.top = y + 'px';
+  setTimeout(() => {
+    const closeMenu = ev => {
+      if (ev.target.closest('#po-ctx-menu')) return;
+      menu.remove();
+      document.removeEventListener('mousedown', closeMenu);
+      document.removeEventListener('contextmenu', closeMenu);
+    };
+    document.addEventListener('mousedown', closeMenu);
+    document.addEventListener('contextmenu', closeMenu);
+  }, 0);
 }
 
 function _srchCloseMenu() {
@@ -16119,6 +16165,13 @@ function _initSearchBar() {
       return;
     }
     input.focus();
+  });
+  box.addEventListener('contextmenu', e => {
+    const pill = e.target.closest('[data-srch-term]');
+    if (!pill) return;
+    e.preventDefault();
+    e.stopPropagation();
+    _srchShowTermMenu(+pill.dataset.srchTerm, e.clientX, e.clientY);
   });
   input.addEventListener('blur', () => setTimeout(_srchCloseMenu, 120));
   _srchRenderTerms();
