@@ -3875,6 +3875,18 @@ function setMonthlyPeriod(period) {
   appState.ui.monthlySelectedMonth = null; // selection is meaningless across a window change
   syncMonthlyModeUi();
   drawMonthly(getFiltered());
+  if (p === 'year') _calShowYear(_monthlyResolvedYear(), 'annual');
+}
+
+// Put Monthly P&L on a calendar year (P&L Calendar / sidebar Period sync).
+// redraw=false when the caller triggers a full render() right after.
+function _monthlyShowYear(year, redraw = true) {
+  if (!Number.isFinite(year)) return;
+  appState.ui.monthlyPeriodMode = 'year';
+  appState.ui.monthlyYear = year;
+  appState.ui.monthlySelectedMonth = null;
+  syncMonthlyModeUi();
+  if (redraw) drawMonthly(getFiltered());
 }
 
 
@@ -4905,7 +4917,13 @@ function handleActionChange(event) {
     setWRWindow(event.target.value);
     return;
   }
-  if (event.target.id === 'cal-year-sel' || event.target.id === 'cal-month-sel') {
+  if (event.target.id === 'cal-year-sel') {
+    _calWantedYear = event.target.value;
+    renderCalendar(getFiltered());
+    _monthlyShowYear(parseInt(event.target.value, 10));
+    return;
+  }
+  if (event.target.id === 'cal-month-sel') {
     renderCalendar(getFiltered());
     return;
   }
@@ -4920,6 +4938,7 @@ function handleActionChange(event) {
     appState.ui.monthlyYear = parseInt(event.target.value, 10);
     appState.ui.monthlySelectedMonth = null;
     drawMonthly(getFiltered());
+    _calShowYear(appState.ui.monthlyYear, 'annual');
     return;
   }
   if (event.target.id === 'sv-preset-sel') {
@@ -13261,10 +13280,21 @@ function tfOnChange() {
 
   // Update active badge
   tfUpdateBadge();
+  const tf = appState.filters.temporal.tf;
+  _tfSyncDateWidgets(tf.mode, tf.year, tf.month);
   // Trigger main render
   render();
   // Update comparison UI
   tfUpdateCompareUI();
+}
+
+// Align Monthly P&L + P&L Calendar on the sidebar Period (one-way: the widgets
+// never write back to the Period). All Time leaves them untouched.
+function _tfSyncDateWidgets(mode, year, month) {
+  if (mode === 'global' || !Number.isFinite(year)) return;
+  _monthlyShowYear(year, false);
+  if (mode === 'month' && month) _calShowYear(year, 'monthly', month);
+  else _calShowYear(year, 'annual');
 }
 
 // ── Active badge in sidebar ──
@@ -13308,10 +13338,13 @@ function _pcbSwitchPeriod(period) {
     if (prev) {
       const range = tfDateRange(prev.mode, prev.year, prev.quarter, prev.month);
       setTemporalRange(range.from, range.to);
+      _tfSyncDateWidgets(prev.mode, prev.year, prev.month);
     }
   } else {
     const range = tfDateRange(appState.filters.temporal.tf.mode, appState.filters.temporal.tf.year, appState.filters.temporal.tf.quarter, appState.filters.temporal.tf.month);
     setTemporalRange(range.from, range.to);
+    const tf = appState.filters.temporal.tf;
+    _tfSyncDateWidgets(tf.mode, tf.year, tf.month);
   }
   render();
   // Re-render compare UI (keeps the bar visible, updates counts)
@@ -29110,6 +29143,9 @@ let _calMode      = 'annual';   // 'annual' | 'monthly'
 let _calMonthSort = 'hour';     // 'hour' | 'session'
 let _calDayMap    = {};
 let _calYearMap   = {};
+// Year asked for by the user or by a sync (Monthly P&L, sidebar Period). Kept
+// even when absent from the current view so it comes back once it has data.
+let _calWantedYear = null;
 
 const _CAL_MONTHS = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
 const _CAL_DAY_LABELS = ['Mo','Tu','We','Th','Fr','Sa','Su'];
@@ -29143,6 +29179,20 @@ function setCalMode(mode) {
   renderCalendar(_calTrades);
 }
 
+// Show a year (annual) or one month of it (monthly) — Monthly P&L / Period sync.
+function _calShowYear(year, mode, month) {
+  if (year == null || !Number.isFinite(+year)) return;
+  _calWantedYear = String(year);
+  if (mode === 'monthly' && month) {
+    const monthSel = document.getElementById('cal-month-sel');
+    if (monthSel) {
+      monthSel.value = String(month).padStart(2, '0');
+      monthSel.dataset.initialized = '1';
+    }
+  }
+  setCalMode(mode === 'monthly' ? 'monthly' : 'annual');
+}
+
 function setCalMonthSort(sort) {
   _calMonthSort = 'hour';
 
@@ -29170,7 +29220,7 @@ function renderCalendar(trades) {
     return;
   }
 
-  const prevYear = yearSel.value;
+  const prevYear = (_calWantedYear && years.includes(_calWantedYear)) ? _calWantedYear : yearSel.value;
   yearSel.innerHTML = years.map(y => `<option value="${y}">${y}</option>`).join('');
   yearSel.value = (prevYear && years.includes(prevYear)) ? prevYear : years[0];
 
