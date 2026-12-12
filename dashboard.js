@@ -15650,6 +15650,7 @@ function _filterStateKey() {
     // doesn't affect evaluation; only the JSON serialisation needs to be stable
     // across renders, which it is as long as the array isn't mutated in place).
     'gf:' + JSON.stringify(appState.filters.groupedFilters || []),
+    'sq:' + _srchStateKey(),
   ].join('|');
 }
 
@@ -15886,6 +15887,243 @@ function filterTemporal(trades) {
   return filtered;
 }
 
+// ══ SEARCH BAR FILTER (view-tabs, right side) ══
+// Session-only include filter, independent of chips/presets. Terms on the same
+// dimension are OR'ed, different dimensions AND'ed. Applied after the Period.
+let _srchTerms = [];   // [{ key, value, label, dimLabel }]
+let _srchIndex = null; // { items, len, entries: [{ key, value, label, dimLabel, n, aliases }] }
+
+const _SRCH_MONTH_FR = ['janvier','fevrier','mars','avril','mai','juin','juillet','aout','septembre','octobre','novembre','decembre'];
+const _SRCH_DAY_NAMES = [
+  ['monday', 'mon', 'lundi', 'lun'], ['tuesday', 'tue', 'mardi', 'mar'],
+  ['wednesday', 'wed', 'mercredi', 'mer'], ['thursday', 'thu', 'jeudi', 'jeu'],
+  ['friday', 'fri', 'vendredi', 'ven'], ['saturday', 'sat', 'samedi', 'sam'],
+  ['sunday', 'sun', 'dimanche', 'dim'],
+];
+const _srchNorm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+const _srchList = v => (Array.isArray(v) ? v : [v]).map(x => String(x ?? '').trim()).filter(Boolean);
+const _SRCH_DIMS = [
+  ['month',        'Month',         t => t.date && t.date.length >= 7 ? [String(+t.date.slice(5, 7))] : []],
+  ['year',         'Year',          t => t.date && t.date.length >= 4 ? [t.date.slice(0, 4)] : []],
+  ['day',          'Day',           t => _srchList(t.day)],
+  ['session',      'Session',       t => _srchList(t.session)],
+  ['pair',         'Pair',          t => _srchList(t.pair)],
+  ['setup',        'Setup',         t => _srchList(t.setup)],
+  ['setupDetail',  'Setup detail',  t => _srchList(t.setupDetail)],
+  ['direction',    'Direction',     t => _srchList(t.direction)],
+  ['outcome',      'Outcome',       t => _srchList(t.outcome)],
+  ['obstacles',    'M15 obstacles', t => _srchList(t.obstacles)],
+  ['h4',           'H4',            t => _srchList(t.h4)],
+  ['tradeType',    'Trade type',    t => _srchList(t.tradeType)],
+  ['beManagement', 'BE management', t => _srchList(t.beManagement)],
+];
+const _SRCH_DIM_BY_KEY = Object.fromEntries(_SRCH_DIMS.map(d => [d[0], d]));
+
+// Values a trade carries for a search key. 'x:<column>' = raw Notion column.
+function _srchValues(t, key) {
+  if (key.startsWith('x:')) {
+    const raw = t.extras ? t.extras[key.slice(2)] : undefined;
+    if (raw === null || raw === undefined || typeof raw === 'boolean' || typeof raw === 'number') return [];
+    return _cwExpandFieldValues(raw, 'multi-select');
+  }
+  const d = _SRCH_DIM_BY_KEY[key];
+  return d ? d[2](t) : [];
+}
+
+function _srchAliases(key, value) {
+  const out = [_srchNorm(value)];
+  if (key === 'month') {
+    const m = +value;
+    out.push(_srchNorm(MONTH_FULL[m - 1]), _SRCH_MONTH_FR[m - 1]);
+  } else if (key === 'day') {
+    const v = _srchNorm(value);
+    const names = _SRCH_DAY_NAMES.find(ns => ns.includes(v) || ns.some(n => n.length > 3 && v.startsWith(n)));
+    if (names) out.push(...names);
+  }
+  return out;
+}
+
+function _srchBuildIndex() {
+  const items = appState.trades.items || [];
+  if (_srchIndex && _srchIndex.items === items && _srchIndex.len === items.length) return _srchIndex;
+  const counts = new Map(); // key → Map(value → n)
+  const bump = (key, v) => {
+    let m = counts.get(key);
+    if (!m) counts.set(key, m = new Map());
+    m.set(v, (m.get(v) || 0) + 1);
+  };
+  const extraKeys = new Set();
+  for (const t of items) {
+    for (const [key] of _SRCH_DIMS) for (const v of new Set(_srchValues(t, key))) bump(key, v);
+    if (t.extras) for (const col of Object.keys(t.extras)) extraKeys.add(col);
+  }
+  for (const col of extraKeys) {
+    const key = 'x:' + col;
+    for (const t of items) for (const v of new Set(_srchValues(t, key))) if (v.length <= 60) bump(key, v);
+  }
+  const entries = [];
+  const nativeSeen = new Set();
+  for (const [key, m] of counts) {
+    const isExtra = key.startsWith('x:');
+    // Free-text columns (notes, links…) would flood the list.
+    if (isExtra && m.size > 150) continue;
+    const dimLabel = isExtra ? key.slice(2).trim() : _SRCH_DIM_BY_KEY[key][1];
+    for (const [value, n] of m) {
+      // A mapped Notion column also shows up in extras: keep the native entry.
+      const sig = _srchNorm(value) + '|' + n;
+      if (isExtra && nativeSeen.has(sig)) continue;
+      if (!isExtra) nativeSeen.add(sig);
+      const label = key === 'month' ? MONTH_FULL[+value - 1] : value;
+      entries.push({ key, value, label, dimLabel, n, aliases: _srchAliases(key, value) });
+    }
+  }
+  _srchIndex = { items, len: items.length, entries };
+  return _srchIndex;
+}
+
+function _srchSuggest(query, limit = 12) {
+  const q = _srchNorm(query);
+  if (!q) return [];
+  const taken = new Set(_srchTerms.map(x => x.key + '\u0001' + x.value));
+  const scored = [];
+  for (const e of _srchBuildIndex().entries) {
+    if (taken.has(e.key + '\u0001' + e.value)) continue;
+    let rank = -1;
+    for (const a of e.aliases) {
+      if (a === q) { rank = 0; break; }
+      if (a.startsWith(q)) rank = rank === -1 ? 1 : Math.min(rank, 1);
+      else if (a.includes(q) && rank === -1) rank = 2;
+    }
+    if (rank === -1) continue;
+    // Native dims before raw Notion columns at equal match quality.
+    scored.push({ e, rank: rank * 2 + (e.key.startsWith('x:') ? 1 : 0) });
+  }
+  scored.sort((a, b) => a.rank - b.rank || b.e.n - a.e.n);
+  return scored.slice(0, limit).map(s => s.e);
+}
+
+function _srchStateKey() {
+  return _srchTerms.map(x => x.key + '=' + x.value).sort().join(',');
+}
+
+function filterSearch(trades) {
+  if (!_srchTerms.length) return trades;
+  const byKey = new Map();
+  for (const x of _srchTerms) {
+    if (!byKey.has(x.key)) byKey.set(x.key, new Set());
+    byKey.get(x.key).add(x.value);
+  }
+  const groups = [...byKey];
+  return trades.filter(t => groups.every(([key, wanted]) => _srchValues(t, key).some(v => wanted.has(v))));
+}
+
+let _srchActive = 0;   // highlighted suggestion index
+let _srchShown = [];   // suggestions currently in the menu
+
+function _srchApply() {
+  invalidateFilterCache();
+  _srchRenderTerms();
+  render();
+}
+
+function _srchAddTerm(e) {
+  if (!e || _srchTerms.some(x => x.key === e.key && x.value === e.value)) return;
+  _srchTerms.push({ key: e.key, value: e.value, label: e.label, dimLabel: e.dimLabel });
+  const input = document.getElementById('vt-search-input');
+  if (input) input.value = '';
+  _srchCloseMenu();
+  _srchApply();
+}
+
+function _srchRemoveTerm(i) {
+  _srchTerms.splice(i, 1);
+  _srchApply();
+}
+
+function _srchRenderTerms() {
+  const host = document.getElementById('vt-search-terms');
+  if (!host) return;
+  host.innerHTML = _srchTerms.map((x, i) =>
+    `<span class="vt-search-term" title="${_escAttr(x.dimLabel + ' · ' + x.label)}">` +
+      `<span class="vt-search-term-dim">${_escapeHtml(x.dimLabel)}</span>${_escapeHtml(x.label)}` +
+      `<button type="button" class="vt-search-term-x" data-srch-rm="${i}" title="Remove">✕</button></span>`
+  ).join('');
+  host.scrollLeft = host.scrollWidth;
+  document.getElementById('vt-search-clear')?.classList.toggle('is-hidden', !_srchTerms.length);
+  document.getElementById('vt-search-box')?.classList.toggle('has-terms', _srchTerms.length > 0);
+}
+
+function _srchCloseMenu() {
+  _srchShown = [];
+  document.getElementById('vt-search-menu')?.classList.add('is-hidden');
+}
+
+function _srchRenderMenu(query) {
+  const menu = document.getElementById('vt-search-menu');
+  if (!menu) return;
+  _srchShown = _srchSuggest(query);
+  if (!_srchNorm(query)) { _srchCloseMenu(); return; }
+  _srchActive = Math.min(_srchActive, Math.max(0, _srchShown.length - 1));
+  menu.innerHTML = _srchShown.length
+    ? _srchShown.map((e, i) =>
+        `<div class="vt-search-opt${i === _srchActive ? ' is-active' : ''}" role="option" data-srch-idx="${i}">` +
+          `<span class="vt-search-opt-dim">${_escapeHtml(e.dimLabel)}</span>` +
+          `<span class="vt-search-opt-val">${_escapeHtml(e.label)}</span>` +
+          `<span class="vt-search-opt-n">${e.n}</span></div>`
+      ).join('')
+    : `<div class="vt-search-empty">No matching value in your journal</div>`;
+  menu.classList.remove('is-hidden');
+}
+
+function _initSearchBar() {
+  const input = document.getElementById('vt-search-input');
+  const box = document.getElementById('vt-search-box');
+  const menu = document.getElementById('vt-search-menu');
+  if (!input || !box || !menu || input._srchBound) return;
+  input._srchBound = true;
+  input.addEventListener('input', () => { _srchActive = 0; _srchRenderMenu(input.value); });
+  input.addEventListener('focus', () => { if (input.value) _srchRenderMenu(input.value); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!_srchShown.length) return;
+      e.preventDefault();
+      const d = e.key === 'ArrowDown' ? 1 : -1;
+      _srchActive = (_srchActive + d + _srchShown.length) % _srchShown.length;
+      _srchRenderMenu(input.value);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      _srchAddTerm(_srchShown[_srchActive]);
+    } else if (e.key === 'Escape') {
+      _srchCloseMenu();
+      input.blur();
+    } else if (e.key === 'Backspace' && !input.value && _srchTerms.length) {
+      _srchRemoveTerm(_srchTerms.length - 1);
+    }
+  });
+  // mousedown (not click) so the pick lands before the input's blur.
+  menu.addEventListener('mousedown', e => {
+    const opt = e.target.closest('[data-srch-idx]');
+    if (!opt) return;
+    e.preventDefault();
+    _srchAddTerm(_srchShown[+opt.dataset.srchIdx]);
+  });
+  box.addEventListener('click', e => {
+    const rm = e.target.closest('[data-srch-rm]');
+    if (rm) { e.stopPropagation(); _srchRemoveTerm(+rm.dataset.srchRm); return; }
+    if (e.target.closest('#vt-search-clear')) {
+      e.stopPropagation();
+      _srchTerms = [];
+      input.value = '';
+      _srchCloseMenu();
+      _srchApply();
+      return;
+    }
+    input.focus();
+  });
+  input.addEventListener('blur', () => setTimeout(_srchCloseMenu, 120));
+  _srchRenderTerms();
+}
+
 // ── Custom chips filter (sub-task 4) ──
 // Applied after filterChips, before filterTemporal. Reads t.extras[key] which
 // Option B keeps in sync with the raw source. Values are canonicalized by
@@ -15987,6 +16225,7 @@ function _getContextFiltered(includeDatasetFilter = true, opts = {}) {
     filtered = filterCustomChips(filtered, opts.skipCustomChipValue || null);
   }
   filtered = filterTemporal(filtered);
+  filtered = filterSearch(filtered);
 
   // BE Management exclusion (set from the ORR widget header). A trade is dropped
   // when its `beManagement` array contains AT LEAST one of the excluded values.
@@ -16042,6 +16281,7 @@ function getFilteredForORR() {
     filtered = filterCustomChips(filtered);
   }
   filtered = filterTemporal(filtered);
+  filtered = filterSearch(filtered);
 
   // BE Management filter: trades tagged with any selected value are removed
   // from the calculation sample entirely.
@@ -37341,6 +37581,7 @@ document.addEventListener('DOMContentLoaded', () => {
   try { _applyNativeFilterOrder(); } catch (e) {}
   try { _initFilterSortables(); } catch (e) {}
   try { _initPresetSortable(); } catch (e) {}
+  try { _initSearchBar(); } catch (e) {}
   try { _installContextStripObserver(); } catch (e) {}
   // Sync heatmap threshold buttons with persisted values
   document.querySelectorAll('#sd-threshold-btns .cc-tab').forEach(b => {

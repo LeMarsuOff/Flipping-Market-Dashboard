@@ -154,7 +154,7 @@
 <!-- GridStack CSS -->
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/gridstack.js/10.3.1/gridstack.min.css"/>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/gridstack.js/10.3.1/gridstack-extra.min.css"/>
-<link rel="stylesheet" href="dashboard.css?v=426">
+<link rel="stylesheet" href="dashboard.css?v=428">
 <script>
   // Pre-paint theme restore — avoids the brief flash of static :root colors
   // before applyThemeToCss() runs. Mirrors the derive logic in dashboard.js so
@@ -1904,6 +1904,15 @@
   <div class="view-tab" id="tab-share" data-action="switch-view" data-view="share">
     <span>◈</span> Share your data
   </div>
+  <div class="vt-search" id="vt-search">
+    <div class="vt-search-box" id="vt-search-box">
+      <span class="vt-search-icon" aria-hidden="true">⌕</span>
+      <div class="vt-search-terms" id="vt-search-terms"></div>
+      <input type="text" class="vt-search-input" id="vt-search-input" placeholder="Search to filter… (February, Wednesday, EURUSD)" autocomplete="off" spellcheck="false" aria-label="Search to filter the dashboard">
+      <button type="button" class="vt-search-clear is-hidden" id="vt-search-clear" title="Clear search filters">✕</button>
+    </div>
+    <div class="vt-search-menu is-hidden" id="vt-search-menu" role="listbox"></div>
+  </div>
 </div>
 
 <!-- ══ PERIOD COMPARISON SUB-HEADER ══ -->
@@ -3450,6 +3459,6 @@
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dom-to-image/2.6.0/dom-to-image.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
-<script src="dashboard.js?v=1592"></script>
+<script src="dashboard.js?v=1599"></script>
 </body>
 </html>
