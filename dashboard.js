@@ -21923,12 +21923,12 @@ function drawMonthly(trades) {
   const valMn = Math.min(0, ...allVals);
   const valMx = Math.max(0, ...allVals);
 
-  // Asymmetric Y scaling: give more canvas space to positive bars
-  // Positive side gets 70% of height, negative gets 30% (capped)
+  // One linear scale for both sides: 1R is the same height above and below
+  // zero, so a −14R month reads ~5× taller than a +3R one.
   const posMax = Math.max(0, valMx) || 1;
   const negMax = Math.abs(Math.min(0, valMn)) || 0;
   const totalRange = posMax + negMax || 1;
-  const posRatio = negMax > 0 ? Math.max(0.55, posMax / totalRange) : 1;
+  const posRatio = negMax > 0 ? posMax / totalRange : 1;
   const negRatio = 1 - posRatio;
   const cHpos = cH * posRatio;
   const cHneg = cH * negRatio;
