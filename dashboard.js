@@ -281,6 +281,7 @@ const _SYNC_KEYS = new Set([
   'flipping_builtin_overrides','flipping_user_themes',
   'flipping_sidebar_state','flipping_be_mode','flipping_bar_mode',
   'flipping_bar_view','flipping_bar_color_mode','flipping_typo_mode',
+  'flipping_bar_sort_v1',
   'flipping_orr_sim_mode','notionOpenMode','colorblind_mode',
   'warningThreshold','filters_display_order_v1',
   'fr_csv_col_overrides_v1',
@@ -1825,6 +1826,8 @@ const _swRealtime = (() => {
       } else if (isThemeKey) {
         try { if (typeof loadSavedTheme === 'function') loadSavedTheme(); } catch (e) {}
         document.dispatchEvent(new CustomEvent('themeTypoChanged'));
+      } else if (k === 'flipping_bar_sort_v1') {
+        try { if (typeof _reloadBarSortPrefsFromStorage === 'function') _reloadBarSortPrefsFromStorage(); } catch (e) {}
       } else if (isPoSavedPartialsKey) {
         // Saved Partials updated on another device — re-hydrate the global state
         // and re-render the PO panel if it's open. No need to call applyPreset:
@@ -16806,27 +16809,34 @@ function tcRgba(varName, alpha) {
   return `rgba(${parseInt(r[1],16)},${parseInt(r[2],16)},${parseInt(r[3],16)},${alpha})`;
 }
 
-// ── Sort state per chart ──
-const barSortState = {
-  setup:   'desc',
-  session: 'canonical',
-  pair:    'desc',
-  obs:     'desc',
-  h4obs:   'desc',
-  day:     'canonical',  // canonical = DAY_ORDER (Mon→Sun)
-};
-
-// Frozen defaults — used to decide whether to keep the sort row pinned visible
-// (class "has-custom-sort") when user picks a non-default mode. Must match
-// barSortState initial values above and _hourSort default ('canonical').
+// Frozen defaults: A → Z everywhere ('alpha', or 'canonical' for session/day/hour).
 const _BAR_SORT_DEFAULTS = Object.freeze({
-  setup:   'desc',
+  setup:   'alpha',
   session: 'canonical',
-  pair:    'desc',
-  obs:     'desc',
-  h4obs:   'desc',
-  day:     'canonical',
+  pair:    'alpha',
+  obs:     'alpha',
+  h4obs:   'alpha',
+  day:     'canonical',  // canonical = DAY_ORDER (Mon→Sun)
 });
+
+// Sort modes + ⛓ link state, persisted (and synced cross-device via _SYNC_KEYS)
+// as { sorts: { <chartId>: mode, hour: mode }, sync: bool }.
+const BAR_SORT_KEY = 'flipping_bar_sort_v1';
+const _BAR_SORT_MODES = ['alpha', 'canonical', 'desc', 'asc', 'volume'];
+function _loadBarSortPrefs() {
+  try {
+    const v = JSON.parse(localStorage.getItem(BAR_SORT_KEY) || 'null');
+    if (!v || typeof v !== 'object') return { sorts: {}, sync: false };
+    const sorts = {};
+    for (const [k, m] of Object.entries(v.sorts || {})) if (_BAR_SORT_MODES.includes(m)) sorts[k] = m;
+    return { sorts, sync: v.sync === true };
+  } catch { return { sorts: {}, sync: false }; }
+}
+const _barSortPrefs = _loadBarSortPrefs();
+
+// ── Sort state per chart ──
+const barSortState = { ..._BAR_SORT_DEFAULTS, ..._barSortPrefs.sorts };
+delete barSortState.hour; // the Hour widget keeps its own _hourSort
 
 // Canonical session order
 const SESSION_ORDER = ['Asian','London','Lunch Time Zone','New-York','Hors Session',"No Man's Land"];
@@ -16834,7 +16844,7 @@ const SESSION_ORDER = ['Asian','London','Lunch Time Zone','New-York','Hors Sessi
 const DAY_ORDER = ['Lundi','Mardi','Mercredi','Jeudi','Vendredi','Samedi','Dimanche'];
 
 // ── Sort sync: apply same sort to all bar-chart widgets ──
-let _sortSyncEnabled = false;
+let _sortSyncEnabled = _barSortPrefs.sync;
 // Map sort modes between widgets that have 'alpha' vs 'canonical'
 const _SORT_CHARTS_WITH_ALPHA     = ['setup', 'pair', 'obs', 'h4obs'];
 const _SORT_CHARTS_WITH_CANONICAL = ['session', 'day'];
@@ -16864,11 +16874,47 @@ function _getAllLinkedBarChartIds() {
 
 function _getInitialBarSortMode(chartId) {
   const family = _getBarSortFamily(chartId);
-  if (!_sortSyncEnabled) return family === 'canonical' ? 'canonical' : 'desc';
+  if (!_sortSyncEnabled) return family === 'canonical' ? 'canonical' : 'alpha';
   const sourceId = family === 'canonical'
     ? (_ALL_BAR_CHARTS.find(id => _getBarSortFamily(id) === 'canonical') || 'session')
     : (_ALL_BAR_CHARTS.find(id => _getBarSortFamily(id) === 'alpha') || 'setup');
-  return barSortState[sourceId] || (family === 'canonical' ? 'canonical' : 'desc');
+  const m = barSortState[sourceId];
+  if (!m) return family === 'canonical' ? 'canonical' : 'alpha';
+  return _syncedSort(m)[family];
+}
+
+function _saveBarSortPrefs() {
+  try {
+    localStorage.setItem(BAR_SORT_KEY, JSON.stringify({
+      sorts: { ...barSortState, hour: _hourSort },
+      sync: _sortSyncEnabled,
+    }));
+  } catch {}
+}
+
+// Reflect the in-memory sort state on the static sort rows (boot + remote sync).
+function _applyBarSortUi() {
+  for (const [chart, mode] of Object.entries(barSortState)) {
+    document.getElementById(`sort-${chart}`)?.querySelectorAll('.bar-sort-btn:not(.sort-sync-btn)')
+      .forEach(b => b.classList.toggle('active', b.dataset.sort === mode));
+  }
+  document.getElementById('sort-hour')?.querySelectorAll('.bar-sort-btn:not(.sort-sync-btn)')
+    .forEach(b => b.classList.toggle('active', b.dataset.sort === _hourSort));
+  document.querySelectorAll('.sort-sync-btn').forEach(b => b.classList.toggle('active', _sortSyncEnabled));
+}
+
+// Another device changed the sort prefs: reload them and redraw the bar widgets.
+function _reloadBarSortPrefsFromStorage() {
+  const p = _loadBarSortPrefs();
+  for (const k of Object.keys(barSortState)) if (!(k in _BAR_SORT_DEFAULTS)) delete barSortState[k];
+  Object.assign(barSortState, _BAR_SORT_DEFAULTS, p.sorts);
+  delete barSortState.hour;
+  _hourSort = p.sorts.hour === 'desc' || p.sorts.hour === 'asc' || p.sorts.hour === 'volume' ? p.sorts.hour : 'canonical';
+  _sortSyncEnabled = p.sync;
+  _applyBarSortUi();
+  const filtered = getFiltered();
+  _getAllLinkedBarChartIds().forEach(c => _renderBarChartById(c, filtered));
+  renderHourBars(filtered);
 }
 
 function _renderCustomBarSortToolbarHTML(chartId) {
@@ -16960,6 +17006,7 @@ function _buildCustomWidgetDeleteButtonHTML(id) {
 function toggleSortSync() {
   _sortSyncEnabled = !_sortSyncEnabled;
   document.querySelectorAll('.sort-sync-btn').forEach(b => b.classList.toggle('active', _sortSyncEnabled));
+  _saveBarSortPrefs();
 }
 
 function _syncedSort(mode) {
@@ -16998,13 +17045,15 @@ function setBarSort(chart, mode) {
     setHourSort(mapped.canonical);
     _sortSyncGuard = false;
   }
+  // Nested calls (sync propagation) run under the guard: save once, at the top.
+  if (!_sortSyncGuard) _saveBarSortPrefs();
 }
 
 function sortItems(items, chart, keyFn) {
   // keyFn: optional fn to override the numeric sort key (e.g. d => d.totalR)
   const valFn  = keyFn || (d => d.ev);
   const labelFn = d => d.label;
-  const mode   = barSortState[chart] || 'desc';
+  const mode   = barSortState[chart] || _getInitialBarSortMode(chart);
 
   if (mode === 'desc')  return [...items].sort((a, b) => valFn(b) - valFn(a));
   if (mode === 'asc')   return [...items].sort((a, b) => valFn(a) - valFn(b));
@@ -23819,7 +23868,7 @@ function renderRDist(trades) {
 // ══════════════════════════════════════════════════════
 // HOUR DST PERFORMANCE WIDGET
 // ══════════════════════════════════════════════════════
-let _hourSort = 'canonical';
+let _hourSort = ['desc', 'asc', 'volume'].includes(_barSortPrefs.sorts.hour) ? _barSortPrefs.sorts.hour : 'canonical';
 
 function setHourSort(mode) {
   _hourSort = mode;
@@ -23840,6 +23889,7 @@ function setHourSort(mode) {
     });
     _sortSyncGuard = false;
   }
+  if (!_sortSyncGuard) _saveBarSortPrefs();
 }
 
 function renderHourBars(trades) {
@@ -37635,6 +37685,7 @@ document.addEventListener('DOMContentLoaded', () => {
   try { _initFilterSortables(); } catch (e) {}
   try { _initPresetSortable(); } catch (e) {}
   try { _initSearchBar(); } catch (e) {}
+  try { _applyBarSortUi(); } catch (e) {}
   try { _installContextStripObserver(); } catch (e) {}
   // Sync heatmap threshold buttons with persisted values
   document.querySelectorAll('#sd-threshold-btns .cc-tab').forEach(b => {
