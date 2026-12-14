@@ -24215,13 +24215,13 @@ function _syncFiltersClearBtn() {
 // FILTER HUB ZONES — collapsible Grouped / Standard / Custom sub-panels
 // ══════════════════════════════════════════════════════
 const FILTERS_ZONE_COLLAPSE_KEY = 'filtersZoneCollapsed_v1';
-const _FILTER_ZONES = ['grouped', 'standard', 'custom'];
+const _FILTER_ZONES = ['grouped', 'standard', 'custom', 'tradegroups'];
 
 /** Per-zone collapsed state. Default: all collapsed (the user opens the Filters
  *  panel and chooses which sub-panel to expand). Persisted so a chosen layout
  *  survives reloads. */
 function _getFiltersZoneCollapsed() {
-  const out = { grouped: true, standard: true, custom: true };
+  const out = { grouped: true, standard: true, custom: true, tradegroups: true };
   try {
     const raw = JSON.parse(localStorage.getItem(FILTERS_ZONE_COLLAPSE_KEY) || '{}');
     for (const z of _FILTER_ZONES) {
@@ -24284,6 +24284,12 @@ function _updateFilterZoneBadges() {
   set('fz-count-grouped', gN);
   set('fz-count-standard', sN);
   set('fz-count-custom', cN);
+  // Trade groups: groups actually filtering (Exclude / Include with ≥1 trade).
+  let tN = 0;
+  try {
+    for (const g of _tgState().groups) if (g.mode !== 'neutral' && g.ids.length) tN++;
+  } catch {}
+  set('fz-count-tradegroups', tN);
 }
 
 // ══ v2 contextual Save button ══
@@ -27414,6 +27420,8 @@ document.addEventListener('keydown', _tgOnPlusKey);
 
 // ── sidebar ──
 function renderTradeGroupsSidebar() {
+  // Header badge of the "Trade groups" filters zone (count of active groups).
+  try { _updateFilterZoneBadges(); } catch {}
   const host = document.getElementById('tg-sidebar-list');
   if (!host) return;
   const st = _tgState();

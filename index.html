@@ -2048,16 +2048,6 @@
 
     <div class="sidebar-divider"></div>
 
-    <!-- ══ TRADE GROUPS — hand-picked named sets (rendered by renderTradeGroupsSidebar) ══ -->
-    <div class="filter-group" id="tg-sidebar-group">
-      <div class="fg-label fg-label-row fg-label-spaced">
-        <span>Trade groups</span>
-      </div>
-      <div class="tg-list" id="tg-sidebar-list"></div>
-    </div>
-
-    <div class="sidebar-divider"></div>
-
     <!-- ══ FILTERS ACCORDION ══ -->
     <div class="filter-group">
       <div class="fg-label fg-label-row fg-label-spaced fg-label-toggle" data-action="toggle-filters-panel" role="button" tabindex="0" aria-expanded="false" id="filters-accordion-header">
@@ -2255,6 +2245,19 @@
       <div class="filters-zone-body is-collapsed" id="filters-zone-body-custom">
         <!-- Custom Notion properties declared by the user — content injected by renderCustomFilterChips() -->
         <div id="filters-custom-section" class="filters-custom-section"></div>
+      </div>
+    </div>
+
+    <!-- ══ TRADE GROUPS zone (collapsible card) — hand-picked named sets of trades.
+         Content injected by renderTradeGroupsSidebar(). ══ -->
+    <div class="filters-zone" data-zone="tradegroups">
+      <div class="filters-zone-headbar">
+        <button class="filters-zone-header" data-action="toggle-filters-zone" data-zone="tradegroups" aria-expanded="false">
+          <span class="fz-chevron">▸</span><span class="fz-title">Trade groups</span><span class="fz-count" id="fz-count-tradegroups"></span>
+        </button>
+      </div>
+      <div class="filters-zone-body is-collapsed" id="filters-zone-body-tradegroups">
+        <div class="tg-list" id="tg-sidebar-list"></div>
       </div>
     </div>
 
@@ -3469,6 +3472,6 @@
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dom-to-image/2.6.0/dom-to-image.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
-<script src="dashboard.js?v=1668"></script>
+<script src="dashboard.js?v=1672"></script>
 </body>
 </html>
