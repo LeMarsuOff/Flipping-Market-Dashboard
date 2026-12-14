@@ -12884,6 +12884,19 @@ body.ms-sidebar-open .view-tabs {
   align-items: center;
   gap: 6px;
 }
+/* Position badge "7/20" — card index in the drawer's current list (2026-12-14). */
+.wd-trade-num {
+  font-family: 'DM Mono', monospace;
+  font-size: var(--typo-micro-size);
+  font-weight: 500;
+  color: var(--dim);
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
 .wd-trade-date {
   font-size: var(--typo-micro-size);
   color: var(--dim);

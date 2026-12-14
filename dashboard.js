@@ -27441,7 +27441,10 @@ function renderTradeGroupsSidebar() {
 }
 
 /* Build one trade card HTML for the shared drawer */
-function _wdTradeCard(t) {
+// `pos` (optional) = { i, n }: 1-based position of the card in the list the
+// drawer is showing + that list's size → "7/20" badge (2026-12-14). Follows the
+// displayed order, so it reads top-to-bottom whatever the sort.
+function _wdTradeCard(t, pos = null) {
   // Screenshot buttons: H4 Before · M15 Before · M15 After
   const safeTradeId = _getTradeLightboxId(t).replace(/"/g,'&quot;');
   const safePair  = (t.pair||'').replace(/"/g,'&quot;');
@@ -27515,7 +27518,7 @@ function _wdTradeCard(t) {
     <div class="wd-trade-card ${_WD_BG_CLASS[t.outcome]||''}${_tgCardClass(t)}">
       <div class="wd-trade-main">
         <div class="wd-trade-pair-row">
-          ${_escapeHtml(t.pair||'—')}${notionBtn}${_tgCardBtnHtml(t)}
+          ${pos && pos.n ? `<span class="wd-trade-num" title="Trade ${pos.i} of ${pos.n} in this list">${pos.i}/${pos.n}</span>` : ''}${_escapeHtml(t.pair||'—')}${notionBtn}${_tgCardBtnHtml(t)}
         </div>
         ${dateHtml}
       </div>
@@ -29596,9 +29599,9 @@ function openWidgetDrawer(title, subtitle, trades, highlightTrade = null, opts =
         const sep = curKey !== prevKey
           ? `<div class="wd-day-sep">${_sectionLabel(t)}</div>`
           : '';
-        return sep + _wdTradeCard(t);
+        return sep + _wdTradeCard(t, { i: i + 1, n: sorted.length });
       }).join('')
-    : sorted.map(_wdTradeCard).join('');
+    : sorted.map((t, i) => _wdTradeCard(t, { i: i + 1, n: sorted.length })).join('');
 
   drawer.innerHTML = `
     <div class="wd-drawer-head">
@@ -29944,7 +29947,7 @@ function openStreakTimelineDrawer(allRuns, clickedRunIdx) {
     const n = trades.length;
     const isExpanded = i === clickedRunIdx ? ' is-expanded' : '';
     const cardsHtml = trades.map((t, ti) =>
-      `<div class="wd-trade-card-wrap" data-action="focus-streak-trade" data-run-idx="${i}" data-trade-idx="${ti}">${_wdTradeCard(t)}</div>`
+      `<div class="wd-trade-card-wrap" data-action="focus-streak-trade" data-run-idx="${i}" data-trade-idx="${ti}">${_wdTradeCard(t, { i: ti + 1, n })}</div>`
     ).join('');
     return `
       <div class="wd-occ${isExpanded}" data-occ-idx="${i}">
