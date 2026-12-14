@@ -17659,6 +17659,18 @@ function _getTradeLightboxId(trade) {
   ].join('|');
 }
 
+// Stable trade identity that survives reloads and Notion reordering — used to
+// key screenshot annotations. `_notionId` is preferred because the LS cache
+// serializers keep it while dropping `tradeId`. Positional ids (`idx:` from the
+// normalizer fallback, `share:` in the share view) are not stable → ''.
+function _tradeStableUid(trade) {
+  if (!trade) return '';
+  const nid = String(trade._notionId || trade.notionId || '').trim();
+  if (nid) return nid;
+  const tid = String(trade.tradeId || '').trim();
+  return (tid && !/^(idx|share):/.test(tid)) ? tid : '';
+}
+
 function _lbGetStepOrder() {
   const order = _getScreenshotStepOrder();
   // In API+H4 mode, M15 Before is intentionally defaulted to No Mapping, so
@@ -17918,12 +17930,49 @@ function _lbClamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 // (bypassing the apply-remote drop) through _lbAnnSyncToCloud.
 function _lbAnnStoreKey() { return _htfKey(_LB_ANN_KEY); }
 function _lbAnnStoreRead() { try { return JSON.parse(localStorage.getItem(_lbAnnStoreKey()) || '{}'); } catch { return {}; } }
+// Annotation key = stable trade identity + screenshot step. Prefer the Notion
+// page UUID (`nid:<uuid>::<step>`, carried on the screenshot buttons as
+// data-trade-uid). Fix 2026-12-14: the previous key was _getTradeLightboxId —
+// `row:<position in the Notion response>` on a fresh fetch, or
+// `date|pair|hour|r|outcome` after a reload from cache — so a drawing jumped to
+// another trade's screenshot whenever a trade was added/removed/reordered.
+// Sources without a stable id (share view, single-image fallback) keep the old
+// key shape.
 function _lbAnnKeyFor(tr, step) {
+  if (tr && tr.uid) return 'nid:' + tr.uid + '::' + step;
   const id = (tr && (tr.tradeId || ((tr.pair || '') + '|' + (tr.date || '')))) || '';
   return id + '::' + step;
 }
+// Legacy key a cache-loaded session produced for this trade (the
+// `date|pair|hour|r|outcome` branch of _getTradeLightboxId).
+function _lbAnnLegacyComposite(t) {
+  return [t.date || '', t.pair || '', t.hour ?? '', t.r ?? '', t.outcome || ''].join('|');
+}
+/** Lazy one-way migration of a legacy `date|pair|hour|r|outcome::step` entry onto
+ *  the stable `nid:` key, on first open of that screenshot. Only when exactly one
+ *  loaded trade has that composite (an ambiguous match stays put rather than
+ *  landing on the wrong chart). The legacy entry is MOVED (deleted) so clearing
+ *  the drawing later can't resurrect it. `row:N` entries are never migrated —
+ *  the trade they belonged to is unknowable — and are left untouched in the blob. */
+function _lbAnnMigrateLegacy(store, tr, step) {
+  if (!tr || !tr.uid) return false;
+  const items = (appState && appState.trades && Array.isArray(appState.trades.items)) ? appState.trades.items : [];
+  const trade = items.find(t => t && _tradeStableUid(t) === tr.uid);
+  if (!trade) return false;
+  const composite = _lbAnnLegacyComposite(trade);
+  const legacyKey = composite + '::' + step;
+  if (!Array.isArray(store[legacyKey]) || !store[legacyKey].length) return false;
+  let matches = 0;
+  for (const t of items) { if (t && _lbAnnLegacyComposite(t) === composite && ++matches > 1) return false; }
+  store[_lbAnnKeyFor(tr, step)] = store[legacyKey];
+  delete store[legacyKey];
+  try { localStorage.setItem(_lbAnnStoreKey(), JSON.stringify(store)); } catch { return false; }
+  _lbAnnSyncToCloud();
+  return true;
+}
 function _lbAnnLoad(tr, step) {
   const store = _lbAnnStoreRead();
+  if (!store[_lbAnnKeyFor(tr, step)]) _lbAnnMigrateLegacy(store, tr, step);
   _lbAnnShapes = (store[_lbAnnKeyFor(tr, step)] || []).map(s => ({ ...s }));
   _lbAnnSel = null; _lbAnnDraft = null; _lbAnnDrag = null;
   _lbAnnHistory = []; _lbAnnRedo = [];
@@ -18532,6 +18581,7 @@ function openImgLightbox(url, scopeSelector, imgStep, triggerMeta = null) {
       if (!seen.has(key)) {
         seen.set(key, {
           tradeId:       b.dataset.tradeId || key,
+          uid:           b.dataset.tradeUid || '',
           pair:          b.dataset.tradePair    || '',
           date:          b.dataset.tradeDate    || '',
           h4Before:      b.dataset.tradeH4before  || '',
@@ -21048,7 +21098,7 @@ function _selTradeRow(t, highlighted) {
     ? `<button class="trade-media-btn" data-action="open-img-lightbox"
          data-scope="#sel-tbody"
          data-img-url="${url}" data-img-step="${step}"
-         data-trade-id="${safeTradeId}"
+         data-trade-id="${safeTradeId}" data-trade-uid="${_escShotAttr(_tradeStableUid(t))}"
          data-trade-pair="${safePair}" data-trade-date="${safeDate}"
          data-trade-h4before="${safeH4b}" data-trade-m15before="${safeM15b}" data-trade-m15after="${safeM15a}"
          data-trade-h4before-orig="${safeH4bOrig}" data-trade-m15before-orig="${safeM15bOrig}" data-trade-m15after-orig="${safeM15aOrig}"${_extraShotDataAttrs(t)}
@@ -22851,7 +22901,7 @@ function renderTable(trades) {
     ? `<button class="trade-media-btn" data-action="open-img-lightbox"
          data-scope="#trade-tbody"
          data-img-url="${url}" data-img-step="${step}"
-         data-trade-id="${meta.safeTradeId}"
+         data-trade-id="${meta.safeTradeId}" data-trade-uid="${meta.safeUid}"
          data-trade-pair="${meta.safePair}" data-trade-date="${meta.safeDate}"
          data-trade-h4before="${meta.safeH4b}" data-trade-m15before="${meta.safeM15b}" data-trade-m15after="${meta.safeM15a}"
          data-trade-h4before-orig="${meta.safeH4bOrig}" data-trade-m15before-orig="${meta.safeM15bOrig}" data-trade-m15after-orig="${meta.safeM15aOrig}"${meta.extraAttrs}
@@ -22866,6 +22916,7 @@ function renderTable(trades) {
       : '<span style="color:var(--dim)">—</span>';
     const meta = {
       safeTradeId: _getTradeLightboxId(t).replace(/"/g, '&quot;'),
+      safeUid: _escShotAttr(_tradeStableUid(t)),
       safePair: (t.pair || '').replace(/"/g, '&quot;'),
       safeDate: (t.date || '').replace(/"/g, '&quot;'),
       safeH4b: (t.imgH4Before || '').trim().replace(/'/g, "\\'").replace(/"/g, '&quot;'),
@@ -26973,6 +27024,7 @@ function _wdTradeCard(t) {
            data-img-url="${url}"
            data-img-step="${step}"
            data-trade-id="${safeTradeId}"
+           data-trade-uid="${_escShotAttr(_tradeStableUid(t))}"
            data-trade-pair="${safePair}"
            data-trade-date="${safeDate}"
            data-trade-h4before="${safeH4b}"
