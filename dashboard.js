@@ -354,6 +354,10 @@ const _SYNC_KEY_PREFIXES = [
   // sync (2026-07-04). Blob-sync mirror of po_saved_partials_v1: one LS blob per
   // profile×HTF, keyed internally by `tradeId::step`. See _LB_ANN_KEY.
   'lightboxAnnotations_v1_',
+  // Trade groups (2026-12-14) — hand-picked named sets of trades with a
+  // neutral/exclude/include filter mode. One blob per profile×HTF, keyed by
+  // Notion page id. See _TG_KEY.
+  'tradeGroups_v1_',
 ];
 // Bumped v2 → v3 when the preset prefixes were added — the reconcile pass
 // in migrateProfileScopedKeys re-runs on every device and pushes pre-existing
@@ -1797,6 +1801,8 @@ const _swRealtime = (() => {
         k === 'po_saved_partials_v1'              || k.startsWith('po_saved_partials_v1_');
       const isAnnotationsKey =
         k === 'lightboxAnnotations_v1'            || k.startsWith('lightboxAnnotations_v1_');
+      const isTradeGroupsKey =
+        k === 'tradeGroups_v1'                    || k.startsWith('tradeGroups_v1_');
       const isThemeKey =
         k === 'flipping_dashboard_theme'   || k === 'flipping_active_theme_meta' ||
         k === 'flipping_user_themes'       || k === 'flipping_builtin_overrides' ||
@@ -1840,6 +1846,10 @@ const _swRealtime = (() => {
         // screenshot, reload + re-render the vector layer. A closed lightbox
         // picks up the change naturally on its next open (_lbAnnLoad reads LS).
         try { if (typeof _lbAnnOnRemoteSync === 'function') _lbAnnOnRemoteSync(); } catch (e) {}
+      } else if (isTradeGroupsKey) {
+        // Trade groups changed on another device — drop the in-memory cache,
+        // re-filter + re-render (LS already write-through'd above).
+        try { if (typeof _tgOnRemoteSync === 'function') _tgOnRemoteSync(); } catch (e) {}
       }
     } catch (e) {
       console.warn('[Realtime] user_data re-render hotfix threw:', e?.message || e);
@@ -4742,6 +4752,11 @@ function handleActionClick(event) {
     case 'open-share-popover':  event.stopPropagation(); _handleOpenSharePopover(); break;
     case 'export-trades-pdf':   event.stopPropagation(); _exportTradesPdf(); break;
     case 'toggle-wd-fields':    event.stopPropagation(); _wdToggleFieldsPopover(); break;
+    case 'tg-toggle-trade':     event.stopPropagation(); _tgToggleTrade(actionEl.dataset.tradeUid || ''); break;
+    case 'tg-open-group':       _tgOpenGroup(actionEl.dataset.tgId || ''); break;
+    case 'tg-set-mode':         _tgSetMode(actionEl.dataset.tgId || '', actionEl.dataset.mode || ''); break;
+    case 'tg-rename-group':     _tgRenameGroup(actionEl.dataset.tgId || ''); break;
+    case 'tg-delete-group':     _tgDeleteGroup(actionEl.dataset.tgId || ''); break;
     case 'wd-field-toggle':
       // preventDefault suppresses the checkbox's native toggle (which fires
       // AFTER this listener and would re-flip it out of sync with the config);
@@ -15654,6 +15669,7 @@ function _filterStateKey() {
     // across renders, which it is as long as the array isn't mutated in place).
     'gf:' + JSON.stringify(appState.filters.groupedFilters || []),
     'sq:' + _srchStateKey(),
+    'tg:' + _tgFilterSig(),
   ].join('|');
 }
 
@@ -16279,6 +16295,7 @@ function _getContextFiltered(includeDatasetFilter = true, opts = {}) {
     filtered = filterPreset(filtered);
     filtered = filterChips(filtered, opts.skipChipValue || null);
     filtered = filterCustomChips(filtered, opts.skipCustomChipValue || null);
+    filtered = filterTradeGroups(filtered);
   }
   filtered = filterTemporal(filtered);
   filtered = filterSearch(filtered);
@@ -16335,6 +16352,7 @@ function getFilteredForORR() {
     filtered = filterPreset(filtered);
     filtered = filterChips(filtered);
     filtered = filterCustomChips(filtered);
+    filtered = filterTradeGroups(filtered);
   }
   filtered = filterTemporal(filtered);
   filtered = filterSearch(filtered);
@@ -27005,6 +27023,265 @@ function _wdRenderBodyLine(d) {
          <span class="wd-trade-meta-title">${_escapeHtml(d.title)} :</span><span class="wd-trade-meta-value"${st}>${_escapeHtml(d.value)}</span></div>`;
 }
 
+// ===================================================================
+// Trade groups (2026-12-14) — named, hand-picked sets of trades
+// ===================================================================
+// A ＋ button on each drawer trade card adds/removes the trade to/from the
+// "target" group (picked once in the drawer's "Collect into" bar → one click
+// per trade, no menu). Each group has a Neutral / Exclude / Include mode applied
+// in the filter pipeline (filterTradeGroups, inside the chip block of
+// _getContextFiltered + getFilteredForORR). New groups start in Exclude, so
+// collected trades leave the stats; they stay reachable from the sidebar
+// "Trade groups" section (click a group → drawer with its cards + Notion links).
+// Trades are referenced by _tradeStableUid (Notion page id) so membership
+// survives reloads / reordering. Storage: one blob per profile×HTF
+// (`tradeGroups_v1`, via _htfKey) riding the user_data sync — same pattern as
+// the screenshot annotations (_lbAnnSyncToCloud). Shape:
+//   { groups: [{ id, name, mode: 'neutral'|'exclude'|'include', ids: [uid] }], targetId }
+const _TG_KEY = 'tradeGroups_v1';
+const _TG_MODES = ['neutral', 'exclude', 'include'];
+let _tgCache = { key: null, data: null };
+let _tgRev = 0;   // bumped on every change → part of the filter cache key
+
+function _tgStoreKey() { return _htfKey(_TG_KEY); }
+function _tgSanitize(d) {
+  const out = { groups: [], targetId: null };
+  if (!d || typeof d !== 'object' || !Array.isArray(d.groups)) return out;
+  for (const g of d.groups) {
+    if (!g || typeof g !== 'object') continue;
+    const id = String(g.id || '').trim();
+    if (!id) continue;
+    out.groups.push({
+      id,
+      name: String(g.name || 'Group').slice(0, 60),
+      mode: _TG_MODES.includes(g.mode) ? g.mode : 'exclude',
+      ids: [...new Set((Array.isArray(g.ids) ? g.ids : []).map(x => String(x || '').trim()).filter(Boolean))],
+    });
+  }
+  if (d.targetId && out.groups.some(g => g.id === d.targetId)) out.targetId = d.targetId;
+  return out;
+}
+function _tgState() {
+  const k = _tgStoreKey();
+  if (_tgCache.key !== k) {
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem(k) || 'null'); } catch {}
+    _tgCache = { key: k, data: _tgSanitize(d) };
+  }
+  return _tgCache.data;
+}
+function _tgFilterSig() { return _tgStoreKey() + ':' + _tgRev; }
+function _tgSave() {
+  const k = _tgStoreKey();
+  const value = JSON.stringify(_tgState());
+  try { localStorage.setItem(k, value); } catch {}
+  // Force-push (bypass the apply-remote window drop) — deliberate user action.
+  try {
+    if (window._SW && window._SW.getUser && window._SW.getUser()) window._SW.set(k, value);
+  } catch (e) { console.warn('[tradeGroups] cloud force-sync failed:', e.message); }
+}
+function _tgGroup(id) { return _tgState().groups.find(g => g.id === id) || null; }
+function _tgTarget() { const st = _tgState(); return st.targetId ? _tgGroup(st.targetId) : null; }
+function _tgGroupsOf(uid) { return uid ? _tgState().groups.filter(g => g.ids.includes(uid)) : []; }
+
+/** Filter-pipeline step. Exclude wins over include; an Include group only
+ *  restricts the dataset once it holds at least one trade. */
+function filterTradeGroups(trades) {
+  const st = _tgState();
+  if (!st.groups.length) return trades;
+  const excl = new Set(), incl = new Set();
+  for (const g of st.groups) {
+    if (g.mode === 'exclude') g.ids.forEach(id => excl.add(id));
+    else if (g.mode === 'include') g.ids.forEach(id => incl.add(id));
+  }
+  if (!excl.size && !incl.size) return trades;
+  return trades.filter(t => {
+    const uid = _tradeStableUid(t);
+    if (uid && excl.has(uid)) return false;
+    if (incl.size && !(uid && incl.has(uid))) return false;
+    return true;
+  });
+}
+
+function _tgCreateGroupPrompt() {
+  const name = (prompt('New trade group name (e.g. "Counter-trend"):', '') || '').trim();
+  if (!name) return null;
+  const st = _tgState();
+  const g = { id: 'tg_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+              name: name.slice(0, 60), mode: 'exclude', ids: [] };
+  st.groups.push(g);
+  st.targetId = g.id;
+  return g;
+}
+function _tgAfterChange() {
+  _tgSave();
+  _tgRev++;
+  invalidateFilterCache();
+  try { render(); } catch (e) { console.warn('[tradeGroups] render threw:', e.message); }
+  renderTradeGroupsSidebar();
+  _tgRefreshDrawer();
+}
+function _tgToggleTrade(uid) {
+  if (!uid) return;
+  const g = _tgTarget() || _tgCreateGroupPrompt();
+  if (!g) return;
+  const i = g.ids.indexOf(uid);
+  if (i >= 0) g.ids.splice(i, 1); else g.ids.push(uid);
+  _tgAfterChange();
+}
+function _tgSetTarget(id) {
+  const st = _tgState();
+  st.targetId = _tgGroup(id) ? id : null;
+  _tgSave();
+  renderTradeGroupsSidebar();
+  _tgRefreshDrawer();
+}
+function _tgSetMode(id, mode) {
+  const g = _tgGroup(id);
+  if (!g || !_TG_MODES.includes(mode) || g.mode === mode) return;
+  g.mode = mode;
+  _tgAfterChange();
+}
+function _tgRenameGroup(id) {
+  const g = _tgGroup(id);
+  if (!g) return;
+  const name = (prompt('Rename trade group:', g.name) || '').trim();
+  if (!name || name === g.name) return;
+  g.name = name.slice(0, 60);
+  _tgAfterChange();
+}
+function _tgDeleteGroup(id) {
+  const g = _tgGroup(id);
+  if (!g) return;
+  if (!confirm(`Delete the group "${g.name}"? Its ${g.ids.length} trade(s) go back into the stats. The trades themselves are not touched.`)) return;
+  const st = _tgState();
+  st.groups = st.groups.filter(x => x.id !== id);
+  if (st.targetId === id) st.targetId = null;
+  _tgAfterChange();
+}
+function _tgOpenGroup(id) {
+  const g = _tgGroup(id);
+  if (!g) return;
+  const set = new Set(g.ids);
+  const trades = (appState.trades.items || []).filter(t => set.has(_tradeStableUid(t)));
+  if (!trades.length) { _showToast(`"${g.name}" has no trade in the current data source`, 'warn'); return; }
+  // Opening a group makes it the target, so ✓ on a card takes a trade back out.
+  _tgState().targetId = id;
+  _tgSave();
+  renderTradeGroupsSidebar();
+  openWidgetDrawer(`Group · ${_escapeHtml(g.name)}`, null, trades);
+}
+/** Realtime inbound: the blob changed on another device (LS already written). */
+function _tgOnRemoteSync() {
+  _tgCache.key = null;
+  _tgRev++;
+  invalidateFilterCache();
+  try { render(); } catch {}
+  renderTradeGroupsSidebar();
+  _tgRefreshDrawer();
+}
+
+// ── card + drawer UI ──
+function _tgCardBtnHtml(t) {
+  if (_isShareMode()) return '';
+  const uid = _tradeStableUid(t);
+  if (!uid) return '';
+  const target = _tgTarget();
+  const on = !!(target && target.ids.includes(uid));
+  return `<button class="wd-group-btn${on ? ' is-on' : ''}" type="button" data-action="tg-toggle-trade"
+    data-trade-uid="${_escapeAttr(uid)}" title="${_escapeAttr(_tgCardBtnTitle(uid, target, on))}">${on ? '✓' : '＋'}</button>`;
+}
+function _tgCardBtnTitle(uid, target, on) {
+  const others = _tgGroupsOf(uid).filter(g => !target || g.id !== target.id).map(g => g.name);
+  const main = !target ? 'Add to a new trade group'
+    : on ? `Remove from "${target.name}"` : `Add to "${target.name}"`;
+  return others.length ? `${main} · also in: ${others.join(', ')}` : main;
+}
+function _tgCardClass(t) {
+  const target = _tgTarget();
+  const uid = _tradeStableUid(t);
+  return (target && uid && target.ids.includes(uid)) ? ' tg-in-target' : '';
+}
+function _tgDrawerBarHtml() {
+  if (_isShareMode()) return '';
+  const st = _tgState();
+  const opts = st.groups.map(g =>
+    `<option value="${_escapeAttr(g.id)}"${g.id === st.targetId ? ' selected' : ''}>${_escapeHtml(g.name)} (${g.ids.length})</option>`
+  ).join('');
+  return `<div class="wd-group-bar">
+      <span class="wd-group-bar-lbl">Collect into</span>
+      <select class="wd-group-target" title="Trade group the ＋ button on each card adds to">
+        <option value=""${st.targetId ? '' : ' selected'}>— choose a group —</option>
+        ${opts}
+        <option value="__new">+ New group…</option>
+      </select>
+      <span class="wd-group-bar-hint">then ＋ on a card</span>
+    </div>`;
+}
+function _tgWireDrawerBar(root) {
+  const sel = root && root.querySelector('.wd-group-target');
+  if (!sel) return;
+  sel.addEventListener('change', () => {
+    if (sel.value === '__new') {
+      const g = _tgCreateGroupPrompt();
+      if (g) _tgAfterChange(); else _tgRefreshDrawer();
+      return;
+    }
+    _tgSetTarget(sel.value);
+  });
+}
+/** Refresh the open drawer's bar + every card's ＋/✓ state in place (no rebuild,
+ *  so scroll position and the active card are kept). */
+function _tgRefreshDrawer() {
+  const drawer = document.getElementById('wd-drawer');
+  if (!drawer) return;
+  const bar = drawer.querySelector('.wd-group-bar');
+  if (bar) {
+    const tmp = document.createElement('div');
+    tmp.innerHTML = _tgDrawerBarHtml();
+    const fresh = tmp.firstElementChild;
+    if (fresh) { bar.replaceWith(fresh); _tgWireDrawerBar(drawer); }
+  }
+  const target = _tgTarget();
+  drawer.querySelectorAll('.wd-group-btn[data-trade-uid]').forEach(btn => {
+    const uid = btn.dataset.tradeUid;
+    const on = !!(target && target.ids.includes(uid));
+    btn.classList.toggle('is-on', on);
+    btn.textContent = on ? '✓' : '＋';
+    btn.title = _tgCardBtnTitle(uid, target, on);
+    const card = btn.closest('.wd-trade-card');
+    if (card) card.classList.toggle('tg-in-target', on);
+  });
+}
+
+// ── sidebar ──
+function renderTradeGroupsSidebar() {
+  const host = document.getElementById('tg-sidebar-list');
+  if (!host) return;
+  const st = _tgState();
+  if (!st.groups.length) {
+    host.innerHTML = `<div class="tg-empty">No group yet. Open trade cards and click ＋ on a card to collect it into a named group.</div>`;
+    return;
+  }
+  const present = new Set((appState.trades.items || []).map(_tradeStableUid).filter(Boolean));
+  const modeLbl = { neutral: 'Neutral', exclude: 'Exclude', include: 'Include' };
+  host.innerHTML = st.groups.map(g => {
+    const n = g.ids.filter(id => present.has(id)).length;
+    const id = _escapeAttr(g.id);
+    return `<div class="tg-row${g.id === st.targetId ? ' is-target' : ''}">
+        <div class="tg-row-head">
+          <button class="tg-name" type="button" data-action="tg-open-group" data-tg-id="${id}" title="Show these trades">${_escapeHtml(g.name)}</button>
+          <span class="tg-count" title="Trades in the current data source">${n}</span>
+          <button class="tg-icon-btn" type="button" data-action="tg-rename-group" data-tg-id="${id}" title="Rename">✎</button>
+          <button class="tg-icon-btn" type="button" data-action="tg-delete-group" data-tg-id="${id}" title="Delete group">×</button>
+        </div>
+        <div class="chip-mode-row tg-mode-row">
+          ${_TG_MODES.map(m => `<button class="chip-mode-btn${g.mode === m ? ' active' : ''}" type="button" data-action="tg-set-mode" data-tg-id="${id}" data-mode="${m}">${modeLbl[m]}</button>`).join('')}
+        </div>
+      </div>`;
+  }).join('');
+}
+
 /* Build one trade card HTML for the shared drawer */
 function _wdTradeCard(t) {
   // Screenshot buttons: H4 Before · M15 Before · M15 After
@@ -27077,10 +27354,10 @@ function _wdTradeCard(t) {
   const bodyHtml = _wdCardBodyLines(t).map(_wdRenderBodyLine).join('');
 
   return `
-    <div class="wd-trade-card ${_WD_BG_CLASS[t.outcome]||''}">
+    <div class="wd-trade-card ${_WD_BG_CLASS[t.outcome]||''}${_tgCardClass(t)}">
       <div class="wd-trade-main">
         <div class="wd-trade-pair-row">
-          ${_escapeHtml(t.pair||'—')}${notionBtn}
+          ${_escapeHtml(t.pair||'—')}${notionBtn}${_tgCardBtnHtml(t)}
         </div>
         ${dateHtml}
       </div>
@@ -29179,7 +29456,9 @@ function openWidgetDrawer(title, subtitle, trades, highlightTrade = null, opts =
         <button class="wd-drawer-close" data-action="close-widget-drawer">×</button>
       </div>
     </div>
+    ${_tgDrawerBarHtml()}
     <div class="wd-drawer-body${groupCol ? ' has-day-sep' : ''}">${buildBodyHtml()}</div>`;
+  _tgWireDrawerBar(drawer);
 
   // Expose the body-builder for in-place re-render on field-visibility toggles.
   drawer._wdRebuildBody = buildBodyHtml;
@@ -37571,6 +37850,8 @@ function render() {
   _withWidgetScale('w-optimal-rr', () => renderOptimalRRWidget(getFilteredForORR()));
   _rrSyncActiveFilterBadge();
   _persistSidebarStateDebounced();
+  // Trade groups sidebar — cheap; keeps counts + profile/HTF switches in sync.
+  try { renderTradeGroupsSidebar(); } catch {}
   // Refresh the Compare Presets panel in lockstep with the main dashboard so
   // live chip clicks on the active preset re-flow the compare numbers in real
   // time (Max 2026-05-25). Cheap — two _getPresetStats passes over the same

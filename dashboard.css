@@ -12688,6 +12688,96 @@ body.ms-sidebar-open .view-tabs {
   font-style: italic;
   font-size: var(--typo-body-size, 13px);
 }
+/* ── Trade groups (2026-12-14) ── card ＋/✓ button, drawer "Collect into" bar,
+   sidebar section. See _tgCardBtnHtml / _tgDrawerBarHtml / renderTradeGroupsSidebar. */
+.wd-group-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--dim);
+  font-size: var(--typo-micro-size);
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: color var(--ease-fast), border-color var(--ease-fast), background var(--ease-fast);
+}
+.wd-group-btn:hover { color: var(--white); border-color: var(--gold); }
+.wd-group-btn.is-on {
+  color: var(--gold);
+  border-color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 16%, transparent);
+}
+.wd-trade-card.tg-in-target { opacity: .55; border-style: dashed; border-color: var(--gold); }
+.wd-trade-card.tg-in-target:hover { opacity: .85; }
+.wd-group-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 18px;
+  background: var(--bg2);
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+  font-size: var(--typo-micro-size);
+  color: var(--dim);
+}
+.wd-group-bar-lbl { white-space: nowrap; }
+.wd-group-target {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--bg1);
+  color: var(--body);
+  font-size: var(--typo-micro-size);
+}
+.wd-group-bar-hint { white-space: nowrap; opacity: .7; }
+.tg-list { display: flex; flex-direction: column; gap: 6px; }
+.tg-empty { font-size: var(--fs-micro); color: var(--dim); line-height: 1.4; }
+.tg-row {
+  padding: 6px 8px 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.tg-row.is-target { border-color: color-mix(in srgb, var(--gold) 55%, transparent); }
+.tg-row-head { display: flex; align-items: center; gap: 4px; margin-bottom: 5px; }
+.tg-name {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--white);
+  font-size: var(--typo-sidebar-chip-size, var(--fs-micro));
+  font-weight: 600;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tg-name:hover { color: var(--gold); }
+.tg-count { font-size: var(--fs-micro); color: var(--dim); font-family: 'DM Mono', monospace; }
+.tg-icon-btn {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  font-size: var(--fs-micro);
+  line-height: 1;
+}
+.tg-icon-btn:hover { color: var(--white); }
+
 .wd-trade-card-wrap { display: block; cursor: pointer; }
 .wd-trade-card-wrap + .wd-trade-card-wrap { margin-top: 5px; }
 .wd-trade-main { min-width: 0; }
