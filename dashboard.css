@@ -578,6 +578,36 @@ body {
   margin-left: 8px;
   letter-spacing: .04em;
 }
+/* Trade-group badge in the lightbox selector bar (2026-12-14) — feedback for
+   the "+" shortcut; click toggles too. See _tgLbBadgeHtml. */
+.img-lightbox-group-slot:empty { display: none; }
+.img-lightbox-group {
+  margin-left: 10px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 4px;
+  border: 1px solid rgba(255,255,255,.22);
+  background: transparent;
+  color: rgba(255,255,255,.6);
+  font-size: var(--typo-panel-size);
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color .15s, border-color .15s, background .15s;
+}
+.img-lightbox-group:hover { color: var(--white); border-color: var(--gold); }
+.img-lightbox-group.is-on {
+  color: var(--gold);
+  border-color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 18%, transparent);
+}
+.img-lightbox-group.is-none { cursor: default; border-style: dashed; }
+.img-lightbox-group.is-flash { animation: tg-lb-flash .45s ease-out; }
+@keyframes tg-lb-flash {
+  0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--gold) 70%, transparent); }
+  100% { box-shadow: 0 0 0 8px transparent; }
+}
 .img-lightbox-count {
   margin-left: 8px;
   font-size: var(--typo-panel-size);

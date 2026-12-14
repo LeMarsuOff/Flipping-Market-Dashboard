@@ -17792,6 +17792,7 @@ function _lbShow(tradeIdx, step) {
       ${hasMulti ? arrowBtn('‹', -1) : ''}
       <span class="img-lightbox-label">${label}</span>
       <span class="img-lightbox-step">${stepLabel}</span>
+      <span class="img-lightbox-group-slot">${_tgLbBadgeHtml(tr)}</span>
       ${count}
       ${hasMulti ? arrowBtn('›', 1) : ''}`;
   }
@@ -27122,6 +27123,7 @@ function _tgAfterChange() {
   try { render(); } catch (e) { console.warn('[tradeGroups] render threw:', e.message); }
   renderTradeGroupsSidebar();
   _tgRefreshDrawer();
+  _tgLbRefreshBadge();
 }
 /** Inline "name a new group" field (replaces the native prompt() — Max
  *  2026-12-14: must match the dashboard UI). Mounted inside `host` (a trade
@@ -27189,6 +27191,7 @@ function _tgSetTarget(id) {
   _tgSave();
   renderTradeGroupsSidebar();
   _tgRefreshDrawer();
+  _tgLbRefreshBadge();
 }
 function _tgSetMode(id, mode) {
   const g = _tgGroup(id);
@@ -27286,7 +27289,8 @@ function _tgCardBtnTitle(uid, target, on) {
   const others = _tgGroupsOf(uid).filter(g => !target || g.id !== target.id).map(g => g.name);
   const main = !target ? 'Add to a new trade group'
     : on ? `Remove from "${target.name}"` : `Add to "${target.name}"`;
-  return others.length ? `${main} · also in: ${others.join(', ')}` : main;
+  const hint = ' — or hover the card and press +';
+  return (others.length ? `${main} · also in: ${others.join(', ')}` : main) + hint;
 }
 function _tgCardClass(t) {
   const target = _tgTarget();
@@ -27347,6 +27351,66 @@ function _tgRefreshDrawer() {
     if (card) card.classList.toggle('tg-in-target', on);
   });
 }
+
+// ── lightbox badge + "+" keyboard shortcut ──
+// Badge in the lightbox selector bar: shows the target group and whether the
+// displayed trade is in it (click = toggle). The lightbox sits above the toast
+// layer (z 10001 > 9999), so this badge is the feedback for the "+" shortcut.
+function _tgLbBadgeHtml(tr) {
+  if (_isShareMode()) return '';
+  const uid = tr && tr.uid;
+  if (!uid) return '';
+  const target = _tgTarget();
+  if (!target) {
+    return `<span class="img-lightbox-group is-none" title="Pick a group first: ＋ on a trade card or the drawer's Collect into bar">No group</span>`;
+  }
+  const on = target.ids.includes(uid);
+  const tip = `${on ? 'Remove from' : 'Add to'} "${target.name}" — shortcut: +`;
+  return `<button class="img-lightbox-group${on ? ' is-on' : ''}" type="button" data-action="tg-toggle-trade"
+    data-trade-uid="${_escapeAttr(uid)}" title="${_escapeAttr(tip)}">${on ? '✓' : '＋'} ${_escapeHtml(target.name)}</button>`;
+}
+function _tgLbRefreshBadge() {
+  if (!document.getElementById('img-lightbox-overlay')) return;
+  const slot = document.querySelector('#img-lightbox-sel .img-lightbox-group-slot');
+  if (slot) slot.innerHTML = _tgLbBadgeHtml(_lbData[_lbTradeIdx]);
+}
+function _tgFlashLbBadge() {
+  const b = document.querySelector('#img-lightbox-sel .img-lightbox-group');
+  if (!b) return;
+  b.classList.remove('is-flash');
+  void b.offsetWidth;   // restart the animation
+  b.classList.add('is-flash');
+}
+/** "+" key → add/remove a trade to/from the target group without clicking.
+ *  Lightbox open → the displayed trade. Drawer open → the hovered card, else
+ *  the active (highlighted) one. No target yet: in a card, the inline name
+ *  field opens (same as clicking ＋); in the lightbox the badge flashes. Never
+ *  fires while typing in a field or with a modifier (Cmd/Ctrl/Alt). */
+function _tgOnPlusKey(e) {
+  if (e.key !== '+' || e.ctrlKey || e.metaKey || e.altKey) return;
+  const ae = document.activeElement;
+  if (ae && (ae.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName))) return;
+  if (_isShareMode()) return;
+  if (document.getElementById('img-lightbox-overlay')) {
+    const tr = _lbData[_lbTradeIdx];
+    if (!tr || !tr.uid) return;
+    e.preventDefault();
+    if (!_tgTarget()) { _tgFlashLbBadge(); return; }
+    _tgToggleTrade(tr.uid, null);
+    _tgFlashLbBadge();
+    return;
+  }
+  const drawer = document.getElementById('wd-drawer');
+  if (!drawer || !drawer.classList.contains('is-open')) return;
+  const card = drawer.querySelector('.wd-trade-card:hover') || drawer.querySelector('.wd-trade-card.is-active');
+  const btn = card && card.querySelector('.wd-group-btn[data-trade-uid]');
+  if (!btn) return;
+  // preventDefault also stops the "+" from being typed into the inline name
+  // field when it opens (no target group yet).
+  e.preventDefault();
+  _tgToggleTrade(btn.dataset.tradeUid, btn);
+}
+document.addEventListener('keydown', _tgOnPlusKey);
 
 // ── sidebar ──
 function renderTradeGroupsSidebar() {
