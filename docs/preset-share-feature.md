@@ -320,6 +320,12 @@ dans son navigateur · toutes les colonnes Notion · seules les surfaces
   2026-12-14) : colonnes « Notion URL » et liens signés des colonnes image
   Notion (~1,7 KB chacun, expirent en 1 h — les screenshots voyagent déjà
   en URL Storage dans `img*`). Journal de 407 trades : 4,1 → 1,3 MB.
+- Screenshots : chaque slot vide est vérifié par un HEAD sur son URL Storage
+  (`_presetShareFillMissingMedia`). Storage renvoie des 429 sur ces rafales :
+  un 429 / 5xx / erreur réseau est réessayé (pause commune, backoff), seul un
+  4xx ≠ 429 vaut « absent ». Journal de 407 trades : ~1 900 HEAD, ~3 min,
+  progression affichée dans le popover. Plus rapide = endpoint backend qui
+  liste `notion_media_cache` (non lisible en anon).
 - `dashboard.ls` (`_presetShareFullLsSnapshot`) : allowlist Snapshot + clés
   globales UI (`flipping_user_themes`, sidebar, ordre des filtres, TP config…)
   + **toutes** les clés du slot profil actif (presets, snapshots, live

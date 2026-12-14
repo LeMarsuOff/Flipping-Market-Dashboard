@@ -28305,7 +28305,7 @@ function _buildPresetShareFullContext() {
    Storage (media cache miss after a refresh — filled on the next Sync). The
    viewer has no Sync, so probe the deterministic Storage URL of every empty
    slot (HEAD, public bucket) and keep the ones that exist. */
-async function _presetShareFillMissingMedia(ctx) {
+async function _presetShareFillMissingMedia(ctx, onProgress) {
   const jobs = [];
   // Extra slots 4–6 are probed only when mapped — otherwise every trade would
   // fire 3 pointless HEAD requests for a column the journal doesn't have.
@@ -28320,25 +28320,49 @@ async function _presetShareFillMissingMedia(ctx) {
       if (!ctx.trades[i][f]) jobs.push({ i, f, url: _shareMediaStorageUrl(t, f) });
     }
   });
+  // Storage rate-limits bursts of HEADs (429 on ~13 % of a 1,500-probe run,
+  // 2026-12-14): a 429 / 5xx / network error is NOT "absent" — every worker
+  // pauses together, then the probe is retried. Only a definitive answer
+  // (200 → keep, 4xx other than 429 → absent) settles a slot.
   let next = 0;
+  let done = 0;
+  let pauseUntil = 0;
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const probe = async (url) => {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const wait = pauseUntil - Date.now();
+      if (wait > 0) await sleep(wait);
+      let status = 0;
+      let retryAfter = 0;
+      try {
+        const r = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+        status = r.status;
+        retryAfter = Number(r.headers.get('retry-after')) || 0;
+      } catch (_) { /* network error → retry */ }
+      if (status >= 200 && status < 300) return true;
+      if (status >= 400 && status < 500 && status !== 429) return false;
+      const delay = Math.max(retryAfter * 1000, 500 * 2 ** attempt) + Math.random() * 250;
+      pauseUntil = Math.max(pauseUntil, Date.now() + delay);
+    }
+    return false;
+  };
   const worker = async () => {
     while (next < jobs.length) {
       const job = jobs[next++];
-      try {
-        const r = await fetch(job.url, { method: 'HEAD', cache: 'no-store' });
-        if (r.ok) ctx.trades[job.i][job.f] = job.url;
-      } catch (_) { /* leave the slot empty */ }
+      if (await probe(job.url)) ctx.trades[job.i][job.f] = job.url;
+      done++;
+      if (onProgress) onProgress(done, jobs.length);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(8, jobs.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(6, jobs.length) }, worker));
 }
 
-async function _createPresetShareRow(ctx) {
+async function _createPresetShareRow(ctx, onProgress) {
   const sb = window._SW?.getClient?.();
   const user = window._SW?.getUser?.();
   if (!sb || !user) throw new Error('You must be signed in to share.');
 
-  await _presetShareFillMissingMedia(ctx);
+  await _presetShareFillMissingMedia(ctx, onProgress);
   const dashboard = { ...ctx.dashboard, snapshotAt: new Date().toISOString() };
   const bytes = JSON.stringify(ctx.trades).length + JSON.stringify(dashboard).length;
   if (bytes > _PRESET_SHARE_MAX_BYTES) {
@@ -28407,8 +28431,9 @@ async function _presetShareCreate(kind) {
     return;
   }
   // `m2`: snapshots with Storage-probed media (bumped so links cached before
-  // the probe existed are not reused).
-  const ctxKey = full ? `full|f1|${ctx.contentKey}` : `preset|m2|${ctx.contentKey}`;
+  // the probe existed are not reused). `m3` / `f2`: probe retries on 429 —
+  // links built before it lost screenshots at random, never reuse them.
+  const ctxKey = full ? `full|f2|${ctx.contentKey}` : `preset|m3|${ctx.contentKey}`;
 
   const last = _presetShareLast[_presetShareKind];
   const reuse = (last && last.key === ctxKey) ? last.url : _getCachedShareUrl(ctxKey);
@@ -28422,8 +28447,12 @@ async function _presetShareCreate(kind) {
   popEl.innerHTML = `
     <div class="wd-share-popover-title">Creating shareable link</div>
     <div class="wd-share-popover-status">Snapshotting ${ctx.trades.length} trades…</div>`;
+  const statusEl = popEl.querySelector('.wd-share-popover-status');
+  const onProgress = (n, total) => {
+    if (statusEl) statusEl.textContent = `Checking screenshots… ${n} / ${total}`;
+  };
   try {
-    const { id, expiresAt } = await _createPresetShareRow(ctx);
+    const { id, expiresAt } = await _createPresetShareRow(ctx, onProgress);
     const url = `${_presetShareViewerBaseUrl()}?id=${id}`;
     _presetShareLast[_presetShareKind] = { key: ctxKey, url };
     _putCachedShareUrl(ctxKey, url, expiresAt);
