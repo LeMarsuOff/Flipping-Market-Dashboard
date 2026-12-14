@@ -7177,6 +7177,51 @@ html.is-share-expired .share-mode-banner { justify-content: center; padding: 40p
   background: var(--line);
   margin: 4px 0;
 }
+/* Keyboard shortcuts section (2026-12-14) — see _kbRenderSettings. */
+.kb-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.kb-head-label { width: auto; }
+.kb-reset-btn {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: 'DM Mono', monospace;
+  font-size: var(--typo-ui-panel-size);
+  cursor: pointer;
+}
+.kb-reset-btn:hover { color: var(--text-primary); border-color: var(--line2); }
+.kb-list { display: flex; flex-direction: column; gap: 6px; }
+.kb-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.kb-row-txt { display: flex; flex-direction: column; min-width: 0; }
+.kb-row-label { font-family: 'DM Mono', monospace; font-size: var(--fs-ui); color: var(--text-primary); white-space: nowrap; }
+.kb-row-where { font-family: 'DM Mono', monospace; font-size: var(--typo-ui-panel-size); color: var(--text-muted); white-space: nowrap; margin-top: 1px; }
+.kb-note { font-family: 'DM Mono', monospace; font-size: var(--typo-ui-panel-size); color: var(--chip-excluded); white-space: nowrap; margin-top: 1px; }
+.kb-key {
+  min-width: 34px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--line2);
+  border-bottom-width: 2px;
+  background: var(--bg1);
+  color: var(--text-primary);
+  font-family: 'DM Mono', monospace;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color var(--ease-fast), color var(--ease-fast);
+}
+.kb-key:hover { border-color: var(--gold); }
+.kb-key.is-custom { color: var(--gold); }
+.kb-key.is-capturing {
+  border-color: var(--gold);
+  color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 12%, transparent);
+  font-weight: 500;
+}
 
 /* ── Filters accordion ── */
 .filters-save-row {

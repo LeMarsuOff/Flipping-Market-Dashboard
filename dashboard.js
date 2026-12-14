@@ -4245,7 +4245,9 @@ function handleActionClick(event) {
       break;
     }
     case 'toggle-account-panel': toggleAccountPanel(); document.getElementById('topbar-more-menu')?.classList.remove('open'); break;
-    case 'toggle-settings-panel': toggleSettingsPanel(); document.getElementById('topbar-more-menu')?.classList.remove('open'); break;
+    case 'toggle-settings-panel': toggleSettingsPanel(); document.getElementById('topbar-more-menu')?.classList.remove('open'); _kbStopCapture(); _kbRenderSettings(); break;
+    case 'kb-capture':          event.stopPropagation(); _kbStartCapture(actionEl.dataset.kbId || ''); break;
+    case 'kb-reset':            event.stopPropagation(); _kbStopCapture(); setTimeout(_kbResetAll, 0); break;
     case 'toggle-password-visibility': event.stopPropagation(); _togglePasswordVisibility(actionEl); break;
     case 'auth-show-forgot-password': event.stopPropagation(); _setAccountView('forgot_password', { clearForms: true }); break;
     case 'auth-back-to-sign-in': event.stopPropagation(); _setAccountView('signed_out', { clearForms: true }); break;
@@ -17329,6 +17331,119 @@ function _installTvImageFallback(imgEl) {
 // _lbTradeIdx : index into _lbData for the currently shown trade
 // _lbStep : 'h4Before' | 'm15Before' | 'm15After'
 let _lbData = [], _lbTradeIdx = 0, _lbStep = 'm15Before';
+// ===================================================================
+// Keyboard shortcuts — user-configurable (2026-12-14)
+// ===================================================================
+// Registry of the dashboard's single-key shortcuts, editable in ⋯ → Display →
+// Keyboard shortcuts. Stored per DEVICE (plain localStorage, not synced): key
+// layouts differ between machines (AZERTY Mac vs QWERTY PC). Matching is on
+// `e.key` (the produced character), case-insensitive for letters, and never
+// with Cmd / Ctrl / Alt held (Shift is allowed so "+" etc. work). Fixed, not
+// configurable: Escape (close), Cmd/Ctrl+Z / Y (draw undo/redo), Delete
+// (remove a selected drawing).
+const _KB_KEY = 'keyboardShortcuts_v1';
+const _KB_IS_MAC = /Mac|iPhone|iPad|iPod/i.test((navigator.platform || '') + ' ' + (navigator.userAgent || ''));
+const _KB_DEFS = [
+  { id: 'tgToggle',    label: 'Add / remove trade in group', where: 'Trade cards & screenshots', def: _KB_IS_MAC ? '=' : '+' },
+  { id: 'lbNextTrade', label: 'Next trade',                  where: 'Screenshot viewer',         def: 'ArrowDown' },
+  { id: 'lbPrevTrade', label: 'Previous trade',              where: 'Screenshot viewer',         def: 'ArrowUp' },
+  { id: 'lbNextShot',  label: 'Next screenshot',             where: 'Screenshot viewer',         def: 'ArrowRight' },
+  { id: 'lbPrevShot',  label: 'Previous screenshot',         where: 'Screenshot viewer',         def: 'ArrowLeft' },
+  { id: 'editLayout',  label: 'Toggle layout edit mode',     where: 'Dashboard',                 def: 'e' },
+];
+const _KB_RESERVED = new Set(['Escape', 'Tab', 'Enter', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Dead', 'Unidentified']);
+function _kbNorm(k) { k = String(k || ''); return k.length === 1 ? k.toLowerCase() : k; }
+function _kbStore() {
+  try { const o = JSON.parse(localStorage.getItem(_KB_KEY) || '{}'); return (o && typeof o === 'object') ? o : {}; } catch { return {}; }
+}
+function _kbGet(id) {
+  const st = _kbStore();
+  const d = _KB_DEFS.find(x => x.id === id);
+  return (st[id] && typeof st[id] === 'string') ? st[id] : (d ? d.def : '');
+}
+/** True when keydown `e` is the shortcut `id` (no Cmd/Ctrl/Alt). */
+function _kbMatch(e, id) {
+  if (!e || e.ctrlKey || e.metaKey || e.altKey) return false;
+  const k = _kbGet(id);
+  return !!k && _kbNorm(e.key) === _kbNorm(k);
+}
+/** Human label for a key value ("ArrowDown" → "↓", "e" → "E", " " → "Space"). */
+function _kbLabel(k) {
+  const map = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', ' ': 'Space', Backspace: '⌫', Delete: 'Del' };
+  if (map[k]) return map[k];
+  return k.length === 1 ? k.toUpperCase() : k;
+}
+function _kbSet(id, key) {
+  const st = _kbStore();
+  const d = _KB_DEFS.find(x => x.id === id);
+  if (!d) return;
+  if (key == null || key === d.def) delete st[id]; else st[id] = key;
+  try { localStorage.setItem(_KB_KEY, JSON.stringify(st)); } catch {}
+  _kbOnChanged();
+}
+function _kbResetAll() {
+  try { localStorage.removeItem(_KB_KEY); } catch {}
+  _kbOnChanged();
+}
+/** Refresh every UI surface that displays a shortcut key. */
+function _kbOnChanged() {
+  _kbRenderSettings();
+  try { _tgRefreshDrawer(); } catch {}
+  try { _tgLbRefreshBadge(); } catch {}
+  const leb = document.querySelector('.layout-edit-btn');
+  if (leb) leb.title = `Toggle layout edit mode  [shortcut: ${_kbLabel(_kbGet('editLayout'))}]`;
+}
+
+// ── Settings UI (⋯ → Display → Keyboard shortcuts — #sp-shortcuts) ──
+let _kbCapture = null;   // { id, handler } while waiting for a key
+function _kbRenderSettings(msg) {
+  const host = document.getElementById('sp-shortcuts');
+  if (!host) return;
+  host.innerHTML = _KB_DEFS.map(d => {
+    const k = _kbGet(d.id);
+    const capturing = _kbCapture && _kbCapture.id === d.id;
+    const custom = k !== d.def;
+    const note = (msg && msg.id === d.id) ? `<span class="kb-note">${_escapeHtml(msg.text)}</span>` : '';
+    return `<div class="kb-row">
+        <div class="kb-row-txt">
+          <span class="kb-row-label">${_escapeHtml(d.label)}</span>
+          <span class="kb-row-where">${_escapeHtml(d.where)}</span>${note}
+        </div>
+        <button class="kb-key${capturing ? ' is-capturing' : ''}${custom ? ' is-custom' : ''}" type="button"
+          data-action="kb-capture" data-kb-id="${d.id}" title="Click, then press the new key (Esc to cancel)">${capturing ? 'Press a key…' : _escapeHtml(_kbLabel(k))}</button>
+      </div>`;
+  }).join('');
+}
+function _kbStopCapture() {
+  if (_kbCapture) document.removeEventListener('keydown', _kbCapture.handler, true);
+  _kbCapture = null;
+}
+/** Click on a key button → wait for the next key press and assign it. Runs in
+ *  the capture phase and swallows the key so it never triggers an action. */
+function _kbStartCapture(id) {
+  const wasSame = _kbCapture && _kbCapture.id === id;
+  _kbStopCapture();
+  // Renders are deferred: this runs from a click, and swapping the clicked
+  // button synchronously would make the settings panel's outside-click check
+  // see a detached target and close the panel.
+  if (wasSame) { setTimeout(() => _kbRenderSettings(), 0); return; }   // second click = cancel
+  const handler = (e) => {
+    if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) return;   // wait for the real key
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    _kbStopCapture();
+    if (e.key === 'Escape') { _kbRenderSettings(); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey) { _kbRenderSettings({ id, text: 'No Cmd / Ctrl / Alt — single key only' }); return; }
+    if (_KB_RESERVED.has(e.key)) { _kbRenderSettings({ id, text: `${e.key} is reserved` }); return; }
+    const clash = _KB_DEFS.find(d => d.id !== id && _kbNorm(_kbGet(d.id)) === _kbNorm(e.key));
+    if (clash) { _kbRenderSettings({ id, text: `Already used by "${clash.label}"` }); return; }
+    _kbSet(id, e.key);
+  };
+  _kbCapture = { id, handler };
+  document.addEventListener('keydown', handler, true);
+  setTimeout(() => _kbRenderSettings(), 0);
+}
+
 let _lbKeyHandler = null;
 // Crosshair (mire) — TradingView-style guide lines over the screenshot to
 // eyeball unmarked support/resistance. Preference persisted per-machine.
@@ -18787,10 +18902,11 @@ function openImgLightbox(url, scopeSelector, imgStep, triggerMeta = null) {
       if ((e.key === 'Delete' || e.key === 'Backspace') && _lbDrawMode && _lbAnnSel) { e.preventDefault(); _lbAnnDeleteSel(); return; }
       if (e.key === 'Escape' && _lbAnnPending) { _lbAnnCancelPending(); return; }
       if      (e.key === 'Escape')      { ov.remove(); _lbRemoveKeyHandler(); }
-      else if (e.key === 'ArrowDown')   { e.preventDefault(); if (!e.repeat) _lbNavigateTrade(1); }
-      else if (e.key === 'ArrowUp')     { e.preventDefault(); if (!e.repeat) _lbNavigateTrade(-1); }
-      else if (e.key === 'ArrowRight')  { e.preventDefault(); if (!e.repeat) _lbNavigateStep(1); }
-      else if (e.key === 'ArrowLeft')   { e.preventDefault(); if (!e.repeat) _lbNavigateStep(-1); }
+      // Navigation keys are user-configurable (⋯ → Display → Keyboard shortcuts).
+      else if (_kbMatch(e, 'lbNextTrade')) { e.preventDefault(); if (!e.repeat) _lbNavigateTrade(1); }
+      else if (_kbMatch(e, 'lbPrevTrade')) { e.preventDefault(); if (!e.repeat) _lbNavigateTrade(-1); }
+      else if (_kbMatch(e, 'lbNextShot'))  { e.preventDefault(); if (!e.repeat) _lbNavigateStep(1); }
+      else if (_kbMatch(e, 'lbPrevShot'))  { e.preventDefault(); if (!e.repeat) _lbNavigateStep(-1); }
     };
     document.addEventListener('keydown', _lbKeyHandler);
     document.body.appendChild(overlay);
@@ -27295,7 +27411,7 @@ function _tgCardBtnTitle(uid, target, on) {
   const others = _tgGroupsOf(uid).filter(g => !target || g.id !== target.id).map(g => g.name);
   const main = !target ? 'Add to a new trade group'
     : on ? `Remove from "${target.name}"` : `Add to "${target.name}"`;
-  const hint = ' — or hover the card and press +';
+  const hint = ` — or hover the card and press ${_kbLabel(_kbGet('tgToggle'))}`;
   return (others.length ? `${main} · also in: ${others.join(', ')}` : main) + hint;
 }
 function _tgCardClass(t) {
@@ -27316,7 +27432,7 @@ function _tgDrawerBarHtml() {
         ${opts}
         <option value="__new">+ New group…</option>
       </select>
-      <span class="wd-group-bar-hint">then ＋ on a card</span>
+      <span class="wd-group-bar-hint">then ＋ or ${_escapeHtml(_kbLabel(_kbGet('tgToggle')))} on a card</span>
     </div>`;
 }
 function _tgWireDrawerBar(root) {
@@ -27371,7 +27487,7 @@ function _tgLbBadgeHtml(tr) {
     return `<span class="img-lightbox-group is-none" title="Pick a group first: ＋ on a trade card or the drawer's Collect into bar">No group</span>`;
   }
   const on = target.ids.includes(uid);
-  const tip = `${on ? 'Remove from' : 'Add to'} "${target.name}" — shortcut: +`;
+  const tip = `${on ? 'Remove from' : 'Add to'} "${target.name}" — shortcut: ${_kbLabel(_kbGet('tgToggle'))}`;
   return `<button class="img-lightbox-group${on ? ' is-on' : ''}" type="button" data-action="tg-toggle-trade"
     data-trade-uid="${_escapeAttr(uid)}" title="${_escapeAttr(tip)}">${on ? '✓' : '＋'} ${_escapeHtml(target.name)}</button>`;
 }
@@ -27393,7 +27509,7 @@ function _tgFlashLbBadge() {
  *  field opens (same as clicking ＋); in the lightbox the badge flashes. Never
  *  fires while typing in a field or with a modifier (Cmd/Ctrl/Alt). */
 function _tgOnPlusKey(e) {
-  if (e.key !== '+' || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!_kbMatch(e, 'tgToggle')) return;   // default "=" on Mac, "+" elsewhere
   const ae = document.activeElement;
   if (ae && (ae.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName))) return;
   if (_isShareMode()) return;
@@ -51903,7 +52019,7 @@ function _injectEditButton() {
   const btn = document.createElement('button');
   btn.id        = 'layout-edit-btn';
   btn.className = 'layout-edit-btn';
-  btn.title     = 'Toggle layout edit mode  [shortcut: E]';
+  btn.title     = `Toggle layout edit mode  [shortcut: ${_kbLabel(_kbGet('editLayout'))}]`;
   btn.dataset.action = 'toggle-layout-edit';
   btn.innerHTML = `<span class="lei-dot"></span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`;
   wrap.appendChild(btn);
@@ -51912,9 +52028,9 @@ function _injectEditButton() {
   topRight.insertBefore(wrap, moreWrap || null);
 }
 
-// ── Keyboard shortcut: E = toggle edit mode (only when no input focused) ──
+// ── Keyboard shortcut: E (configurable) = toggle edit mode (only when no input focused) ──
 document.addEventListener('keydown', e => {
-  if (e.key === 'e' || e.key === 'E') {
+  if (_kbMatch(e, 'editLayout')) {
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     toggleEditMode();
