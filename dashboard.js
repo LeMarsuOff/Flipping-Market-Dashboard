@@ -28187,6 +28187,27 @@ const _PRESET_SHARE_FULL_LS_GLOBAL = [
 // (lightbox annotations) — useless in the viewer, some of them MBs large.
 const _PRESET_SHARE_FULL_LS_SKIP = /^(apiTrades|apiField|apiRaw|flipping_detected_|flipping_auto_mapped_|flipping_csv_cache|flipping_mapping_dirty|lightboxAnnotations_)/;
 
+// Extras values that are Notion links: page URLs ("Notion URL" columns — the
+// copy never links back to Notion, §10) and signed file links of Notion image
+// columns (~1.7 KB each, expire after 1 h; the screenshots already travel as
+// permanent Storage URLs in img*). Those file links alone made a 400-trade
+// journal 4.1 MB → over the 3 MB cap.
+const _PRESET_SHARE_NOTION_LINK_RE = /^https?:\/\/([a-z0-9-]+\.)*(notion\.so|notion\.com|notion-static\.com|amazonaws\.com)\//i;
+
+function _presetShareStripNotionLinks(extras) {
+  const isLink = (v) => typeof v === 'string' && _PRESET_SHARE_NOTION_LINK_RE.test(v.trim());
+  const out = {};
+  for (const [k, v] of Object.entries(extras || {})) {
+    if (Array.isArray(v)) {
+      const kept = v.filter(x => !isLink(x));
+      if (kept.length || !v.length) out[k] = kept;
+    } else if (!isLink(v)) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 /* Every key of the active profile slot (presets, live filters, layouts of all
    sections, custom widgets / props, card settings…) on top of the read-only
    allowlist. Same scope grouping as _presetShareLsSnapshot: in H4 the
@@ -28245,7 +28266,7 @@ function _buildPresetShareFullContext() {
   const customDefs = _loadCustomWidgetDefs().filter(Boolean);
   const trades = items.map((t, i) => {
     const out = _presetShareTrade(t, i, customDefs, []);
-    out.extras = { ...out.extras, ...(t.extras || {}) };
+    out.extras = _presetShareStripNotionLinks({ ...out.extras, ...(t.extras || {}) });
     return out;
   });
 
