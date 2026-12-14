@@ -12929,8 +12929,12 @@ body.ms-sidebar-open .view-tabs {
   align-items: center;
   gap: 6px;
 }
-/* Position badge "7/20" — card index in the drawer's current list (2026-12-14). */
+/* Position badge "7/20" — card index in the drawer's current list (2026-12-14).
+   Last grid item of the card, full width, pinned bottom-right. */
 .wd-trade-num {
+  grid-column: 1 / -1;
+  justify-self: end;
+  margin-top: 2px;
   font-family: 'DM Mono', monospace;
   font-size: var(--typo-micro-size);
   font-weight: 500;

@@ -27642,7 +27642,7 @@ function _wdTradeCard(t, pos = null) {
     <div class="wd-trade-card ${_WD_BG_CLASS[t.outcome]||''}${_tgCardClass(t)}">
       <div class="wd-trade-main">
         <div class="wd-trade-pair-row">
-          ${pos && pos.n ? `<span class="wd-trade-num" title="Trade ${pos.i} of ${pos.n} in this list">${pos.i}/${pos.n}</span>` : ''}${_escapeHtml(t.pair||'—')}${notionBtn}${_tgCardBtnHtml(t)}
+          ${_escapeHtml(t.pair||'—')}${notionBtn}${_tgCardBtnHtml(t)}
         </div>
         ${dateHtml}
       </div>
@@ -27683,6 +27683,7 @@ function _wdTradeCard(t, pos = null) {
           ${_escapeHtml(t.outcome||'—')}</span>
       </div>
       ${bodyHtml}
+      ${pos && pos.n ? `<div class="wd-trade-num" title="Trade ${pos.i} of ${pos.n} in this list">${pos.i}/${pos.n}</div>` : ''}
     </div>`;
 }
 
