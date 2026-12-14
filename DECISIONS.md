@@ -937,3 +937,11 @@ Three sub-decisions, each cleared with Max:
 **Rationale:** Max chose a temporary filter that never touches his presets or sidebar chips. Keeping it out of `appState` respects the "appState schema is sacred" rule and avoids any migration of preset storage. Months have no native chip, so a separate stage was needed anyway.
 
 **Consequence:** Search terms are lost on reload by design. Any new filtered path that should honour the search must call `filterSearch` too (Preset Compare and tune-panel previews deliberately ignore it).
+
+### 2026-12-14 — Full dashboard share: no Notion links in extras; a 429 on a screenshot probe is a retry, not "absent"
+
+**Decision:** The Full dashboard payload still carries every Notion column, except values that are Notion links (signed S3 file links of image columns, notion.so / notion.com page URLs), stripped by `_presetShareStripNotionLinks`. The share's Storage HEAD probe treats 429 / 5xx / network errors as "retry after a shared pause"; only a 2xx (keep) or a 4xx other than 429 (absent) settles a slot. Share link cache keys bumped to `f2` / `m3`.
+
+**Rationale:** The signed file links were ~65 % of a 407-trade payload (4.1 MB, over the 3 MB cap) and expire after 1 hour, while the screenshots already travel as permanent Storage URLs in `img*`. Notion page URLs went against §10 (the copy never points back to Notion). Storage rate-limits bursts of HEADs: ~13 % answered 429 and were silently dropped from the link.
+
+**Consequence:** Creating a Full dashboard link takes ~3 min on a 400-trade journal (progress shown). Making it faster needs a backend endpoint reading `notion_media_cache` (not readable with the anon key). Any new media column must keep going through `img*` / Storage, never through `extras`.
