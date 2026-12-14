@@ -12739,6 +12739,71 @@ body.ms-sidebar-open .view-tabs {
   font-size: var(--typo-micro-size);
 }
 .wd-group-bar-hint { white-space: nowrap; opacity: .7; }
+/* Inline "new group name" field — in a trade card (under the pair row) or in
+   place of the bar's select. Replaces the native prompt(). */
+.tg-name-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  min-width: 0;
+}
+.wd-group-bar .tg-name-form { flex: 1; margin-top: 0; }
+.tg-name-input {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--gold) 55%, transparent);
+  background: var(--bg1);
+  color: var(--white);
+  font-family: 'DM Sans', sans-serif;
+  font-size: var(--typo-micro-size);
+  font-weight: 500;
+  outline: none;
+}
+.tg-name-input::placeholder { color: var(--dim); }
+.tg-name-input:focus { border-color: var(--gold); }
+.tg-name-ok {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--gold) 55%, transparent);
+  background: color-mix(in srgb, var(--gold) 14%, transparent);
+  color: var(--gold);
+  font-size: var(--typo-micro-size);
+  font-weight: 700;
+  cursor: pointer;
+}
+.tg-name-ok:hover { background: color-mix(in srgb, var(--gold) 24%, transparent); }
+/* Sidebar row: inline rename slot + inline delete confirm (no native dialogs). */
+.tg-row-edit { margin-bottom: 6px; }
+.tg-row-edit .tg-name-form { margin-top: 0; }
+.tg-row.is-confirming { border-color: color-mix(in srgb, var(--chip-excluded) 45%, transparent); }
+.tg-confirm { padding-bottom: 6px; }
+.tg-confirm-msg { font-size: var(--fs-micro); color: var(--body); line-height: 1.4; margin-bottom: 6px; }
+.tg-confirm-btns { display: flex; gap: 4px; }
+.tg-confirm-btn {
+  flex: 1;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid var(--chip-border);
+  background: transparent;
+  color: var(--dim);
+  font-family: 'DM Sans', sans-serif;
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  cursor: pointer;
+  transition: all var(--ease-fast);
+}
+.tg-confirm-btn:hover { color: var(--body); border-color: var(--line); }
+.tg-confirm-btn.is-danger {
+  background: color-mix(in srgb, var(--chip-excluded) 12%, transparent);
+  border-color: color-mix(in srgb, var(--chip-excluded) 45%, transparent);
+  color: var(--chip-excluded);
+}
+.tg-confirm-btn.is-danger:hover { background: color-mix(in srgb, var(--chip-excluded) 22%, transparent); }
 .tg-list { display: flex; flex-direction: column; gap: 6px; }
 .tg-empty { font-size: var(--fs-micro); color: var(--dim); line-height: 1.4; }
 .tg-row {

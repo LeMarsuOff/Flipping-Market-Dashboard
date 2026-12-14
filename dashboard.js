@@ -4752,11 +4752,13 @@ function handleActionClick(event) {
     case 'open-share-popover':  event.stopPropagation(); _handleOpenSharePopover(); break;
     case 'export-trades-pdf':   event.stopPropagation(); _exportTradesPdf(); break;
     case 'toggle-wd-fields':    event.stopPropagation(); _wdToggleFieldsPopover(); break;
-    case 'tg-toggle-trade':     event.stopPropagation(); _tgToggleTrade(actionEl.dataset.tradeUid || ''); break;
+    case 'tg-toggle-trade':     event.stopPropagation(); _tgToggleTrade(actionEl.dataset.tradeUid || '', actionEl); break;
     case 'tg-open-group':       _tgOpenGroup(actionEl.dataset.tgId || ''); break;
     case 'tg-set-mode':         _tgSetMode(actionEl.dataset.tgId || '', actionEl.dataset.mode || ''); break;
     case 'tg-rename-group':     _tgRenameGroup(actionEl.dataset.tgId || ''); break;
     case 'tg-delete-group':     _tgDeleteGroup(actionEl.dataset.tgId || ''); break;
+    case 'tg-delete-confirm':   _tgDeleteGroupConfirmed(actionEl.dataset.tgId || ''); break;
+    case 'tg-delete-cancel':    renderTradeGroupsSidebar(); break;
     case 'wd-field-toggle':
       // preventDefault suppresses the checkbox's native toggle (which fires
       // AFTER this listener and would re-flip it out of sync with the config);
@@ -27103,8 +27105,8 @@ function filterTradeGroups(trades) {
   });
 }
 
-function _tgCreateGroupPrompt() {
-  const name = (prompt('New trade group name (e.g. "Counter-trend"):', '') || '').trim();
+function _tgCreateGroup(rawName) {
+  const name = String(rawName || '').trim();
   if (!name) return null;
   const st = _tgState();
   const g = { id: 'tg_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
@@ -27121,10 +27123,62 @@ function _tgAfterChange() {
   renderTradeGroupsSidebar();
   _tgRefreshDrawer();
 }
-function _tgToggleTrade(uid) {
+/** Inline "name a new group" field (replaces the native prompt() — Max
+ *  2026-12-14: must match the dashboard UI). Mounted inside `host` (a trade
+ *  card or the drawer's group bar). Enter = create, Escape / empty blur =
+ *  cancel. Clicks + keys are stopped at the form so they never reach the card's
+ *  data-action wrapper (focus-streak-trade) or document-level shortcuts. */
+function _tgAskName(host, onSubmit, onCancel, opts = {}) {
+  if (!host) return;
+  document.querySelectorAll('.tg-name-form').forEach(f => f.remove());
+  const form = document.createElement('form');
+  form.className = 'tg-name-form';
+  form.innerHTML = `<input class="tg-name-input" type="text" maxlength="60" placeholder="${_escapeAttr(opts.placeholder || 'New group name (e.g. Counter-trend)')}" aria-label="Trade group name">
+    <button class="tg-name-ok" type="submit">${_escapeHtml(opts.okLabel || 'OK')}</button>`;
+  const input = form.querySelector('input');
+  if (opts.value) input.value = opts.value;
+  let done = false;
+  const close = (cancelled) => {
+    if (done) return;
+    done = true;
+    form.remove();
+    if (cancelled && onCancel) onCancel();
+  };
+  form.addEventListener('click', e => e.stopPropagation());
+  form.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.preventDefault(); close(true); }
+  });
+  // Keep focus in the input while pressing OK (blur would cancel first).
+  form.querySelector('.tg-name-ok').addEventListener('mousedown', e => e.preventDefault());
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const name = input.value.trim();
+    if (!name) { input.focus(); return; }
+    close(false);
+    onSubmit(name);
+  });
+  input.addEventListener('blur', () => {
+    if (opts.cancelOnBlur || !input.value.trim()) setTimeout(() => close(true), 120);
+  });
+  host.appendChild(form);
+  input.focus();
+  if (opts.value) input.select();
+}
+function _tgToggleTrade(uid, btn) {
   if (!uid) return;
-  const g = _tgTarget() || _tgCreateGroupPrompt();
-  if (!g) return;
+  const g = _tgTarget();
+  if (!g) {
+    // No target yet → name the group right inside this card, then add the trade.
+    const host = btn && btn.closest('.wd-trade-main');
+    _tgAskName(host, name => {
+      const ng = _tgCreateGroup(name);
+      if (!ng) return;
+      ng.ids.push(uid);
+      _tgAfterChange();
+    });
+    return;
+  }
   const i = g.ids.indexOf(uid);
   if (i >= 0) g.ids.splice(i, 1); else g.ids.push(uid);
   _tgAfterChange();
@@ -27142,18 +27196,55 @@ function _tgSetMode(id, mode) {
   g.mode = mode;
   _tgAfterChange();
 }
+function _tgSidebarRow(id) {
+  const host = document.getElementById('tg-sidebar-list');
+  if (!host) return null;
+  const btn = [...host.querySelectorAll('[data-tg-id]')].find(b => b.dataset.tgId === id);
+  return btn ? btn.closest('.tg-row') : null;
+}
+/** Inline rename in the sidebar row (no native prompt): the row head is
+ *  swapped for the name field, pre-filled + selected. */
 function _tgRenameGroup(id) {
   const g = _tgGroup(id);
-  if (!g) return;
-  const name = (prompt('Rename trade group:', g.name) || '').trim();
-  if (!name || name === g.name) return;
-  g.name = name.slice(0, 60);
-  _tgAfterChange();
+  const row = _tgSidebarRow(id);
+  if (!g || !row) return;
+  renderTradeGroupsSidebar();   // closes any other inline editor / confirm
+  const freshRow = _tgSidebarRow(id);
+  const head = freshRow && freshRow.querySelector('.tg-row-head');
+  if (!head) return;
+  head.style.display = 'none';
+  const slot = document.createElement('div');
+  slot.className = 'tg-row-edit';
+  head.after(slot);
+  _tgAskName(slot, name => {
+    const n = name.slice(0, 60);
+    if (n === g.name) { renderTradeGroupsSidebar(); return; }
+    g.name = n;
+    _tgAfterChange();
+  }, () => renderTradeGroupsSidebar(), { value: g.name, okLabel: 'Save', placeholder: 'Group name', cancelOnBlur: true });
 }
+/** Step 1 of delete: inline confirm strip inside the sidebar row. */
 function _tgDeleteGroup(id) {
   const g = _tgGroup(id);
   if (!g) return;
-  if (!confirm(`Delete the group "${g.name}"? Its ${g.ids.length} trade(s) go back into the stats. The trades themselves are not touched.`)) return;
+  renderTradeGroupsSidebar();
+  const row = _tgSidebarRow(id);
+  if (!row) return;
+  const n = g.ids.length;
+  const strip = document.createElement('div');
+  strip.className = 'tg-confirm';
+  strip.innerHTML = `<div class="tg-confirm-msg">Delete this group? Its ${n} trade${n === 1 ? '' : 's'} go back into the stats. Nothing changes in Notion.</div>
+    <div class="tg-confirm-btns">
+      <button class="tg-confirm-btn" type="button" data-action="tg-delete-cancel">Cancel</button>
+      <button class="tg-confirm-btn is-danger" type="button" data-action="tg-delete-confirm" data-tg-id="${_escapeAttr(id)}">Delete</button>
+    </div>`;
+  row.querySelector('.tg-mode-row')?.replaceWith(strip);
+  row.classList.add('is-confirming');
+}
+/** Step 2 of delete: confirmed from the inline strip. */
+function _tgDeleteGroupConfirmed(id) {
+  const g = _tgGroup(id);
+  if (!g) return;
   const st = _tgState();
   st.groups = st.groups.filter(x => x.id !== id);
   if (st.targetId === id) st.targetId = null;
@@ -27223,8 +27314,11 @@ function _tgWireDrawerBar(root) {
   if (!sel) return;
   sel.addEventListener('change', () => {
     if (sel.value === '__new') {
-      const g = _tgCreateGroupPrompt();
-      if (g) _tgAfterChange(); else _tgRefreshDrawer();
+      // Swap the select for the inline name field, in place in the bar.
+      const bar = sel.closest('.wd-group-bar');
+      sel.style.display = 'none';
+      _tgAskName(bar, name => { if (_tgCreateGroup(name)) _tgAfterChange(); else _tgRefreshDrawer(); },
+                 () => _tgRefreshDrawer());
       return;
     }
     _tgSetTarget(sel.value);
