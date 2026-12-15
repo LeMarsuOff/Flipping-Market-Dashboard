@@ -945,3 +945,19 @@ Three sub-decisions, each cleared with Max:
 **Rationale:** The signed file links were ~65 % of a 407-trade payload (4.1 MB, over the 3 MB cap) and expire after 1 hour, while the screenshots already travel as permanent Storage URLs in `img*`. Notion page URLs went against §10 (the copy never points back to Notion). Storage rate-limits bursts of HEADs: ~13 % answered 429 and were silently dropped from the link.
 
 **Consequence:** Creating a Full dashboard link takes ~3 min on a 400-trade journal (progress shown). Making it faster needs a backend endpoint reading `notion_media_cache` (not readable with the anon key). Any new media column must keep going through `img*` / Storage, never through `extras`.
+
+### 2026-12-15 — Screenshot annotations are keyed by the Notion page id
+
+**Decision:** Lightbox drawings are stored under `nid:<Notion id>::<step>` (`_tradeStableUid`: `_notionId`, else a non-positional `tradeId`). Every screenshot button carries `data-trade-uid`. Legacy composite keys (`date|pair|hour|r|outcome::step`) are moved on first load only when exactly one loaded trade matches; `row:N` keys are left as they are.
+
+**Rationale:** The old key came from `_getTradeLightboxId`, which returns `row:<_rawRowIndex>` after a Notion fetch. That index shifts whenever a trade is added or reordered, so drawings landed on another trade's image. `_notionId` is the only id that survives both the Notion fetch and the cache reload.
+
+**Consequence:** Any new screenshot entry point must emit `data-trade-uid`, or its drawings fall back to the unstable legacy key.
+
+### 2026-12-15 — Trade groups are a synced filter stage; keyboard shortcuts stay per device
+
+**Decision:** Trade groups (`tradeGroups_v1`, per profile × HTF through `_htfKey`, synced via the `tradeGroups_v1_` prefix) hold Notion ids. Each group has a Neutral / Exclude / Include mode; `filterTradeGroups` runs inside the `!showRawAll` block of `_getContextFiltered` and `getFilteredForORR`, and `_tgFilterSig()` is part of `_filterStateKey`. Exclude wins over Include; an Include group only restricts once it holds trades. Groups live outside `appState.filters` and presets. Keyboard shortcuts (`keyboardShortcuts_v1`) are stored per device and not synced.
+
+**Rationale:** Max wants to put trades aside (e.g. counter-trend ones) without losing them, then find them again to tag in Notion, on every device. Keeping groups out of `appState` and preset snapshots avoids any preset schema migration. Shortcuts depend on the keyboard layout of each machine (Max asked for "=" as the Mac default, "+" elsewhere), so one device's choice should not be pushed to another.
+
+**Consequence:** Any new filtered path that should honour groups must call `filterTradeGroups`. Group membership follows the Notion id, so a trade deleted in Notion stays as a dead id in the group until it is removed by hand.
