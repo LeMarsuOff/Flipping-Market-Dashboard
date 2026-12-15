@@ -2440,6 +2440,35 @@ function _normalizeCustomWidgetDef(def) {
       },
     };
   }
+  if (def.type === 'notiondb') {
+    // Notion Database widget: ordered columns + sort + per-column widths (px).
+    const settings = def.settings && typeof def.settings === 'object' ? def.settings : {};
+    const displays = ['outcome', 'tag', 'number', 'date', 'bool', 'url', 'text'];
+    const columns = (Array.isArray(def.columns) ? def.columns : [])
+      .filter(c => c && typeof c.key === 'string' && c.key)
+      .map(c => ({
+        key: c.key,
+        label: String(c.label || c.key),
+        source: String(c.source || 'mapped'),
+        inferredType: String(c.inferredType || 'text'),
+        display: displays.includes(c.display) ? c.display : 'text',
+      }));
+    const rawWidths = settings.colWidths && typeof settings.colWidths === 'object' ? settings.colWidths : {};
+    const colWidths = {};
+    for (const [k, v] of Object.entries(rawWidths)) {
+      const n = Math.round(Number(v));
+      if (Number.isFinite(n) && n >= 48 && n <= 1200) colWidths[k] = n;
+    }
+    return {
+      ...def,
+      columns,
+      settings: {
+        sortKey: typeof settings.sortKey === 'string' && columns.some(c => c.key === settings.sortKey) ? settings.sortKey : '',
+        sortDir: settings.sortDir === 'desc' ? 'desc' : 'asc',
+        colWidths,
+      },
+    };
+  }
   return def;
 }
 
@@ -2766,6 +2795,35 @@ function _createCustomTableWidget({ field, label, propertySource = 'mapped', inf
     settings: (field === 'date' || inferredType === 'date')
       ? { sortKey: 'label', sortDir: 'asc', barsMode: true, monthSplitYear: true }
       : { sortKey: 'total', sortDir: 'desc', barsMode: true },
+  };
+  _addCustomWidgetDef(cwDef);
+  _eagerBakeAfterWidgetCreate();
+  _injectNewCustomWidget(cwDef);
+  _maybeTriggerFullSyncAfterWidgetCreate(cwDef);
+  return cwDef;
+}
+
+function _createCustomNotionDbWidget({ columns, createdFrom = 'widget-builder' }) {
+  if (!Array.isArray(columns) || !columns.length) return null;
+  const cwId = 'w-cust-' + Math.random().toString(36).slice(2, 9);
+  const first = columns[0];
+  const cwDef = {
+    id: cwId,
+    type: 'notiondb',
+    label: 'Notion Database',
+    columns,
+    // field / fieldLabel mirror the first column for readers that expect a
+    // single-field custom widget (widget list subtitle, layout metadata).
+    field: first.key,
+    fieldLabel: first.label,
+    propertyKey: first.key,
+    propertyLabel: first.label,
+    fieldSource: first.source,
+    propertySource: columns.every(c => c.source === first.source) ? first.source : 'mixed',
+    inferredType: first.inferredType,
+    createdFrom,
+    createdAt: Date.now(),
+    settings: { sortKey: '', sortDir: 'asc', colWidths: {} },
   };
   _addCustomWidgetDef(cwDef);
   _eagerBakeAfterWidgetCreate();
@@ -4273,6 +4331,15 @@ function handleActionClick(event) {
     case 'export-all-data':        event.stopPropagation(); _handleExportAllData(); break;
     case 'cw-open-create-modal':   event.stopPropagation(); _openCreateWidgetModal(actionEl.dataset.cwType); break;
     case 'cw-create-close':        event.stopPropagation(); _closeCreateWidgetBuilder(); break;
+    case 'ndb-row-open':   event.stopPropagation(); _ndbOpenRow(actionEl.dataset.cwId, parseInt(actionEl.dataset.ndbIdx, 10)); break;
+    case 'ndb-sort':       event.stopPropagation(); _ndbHandleSort(actionEl.dataset.cwId, actionEl.dataset.colKey, event); break;
+    case 'ndb-cols-open':  event.stopPropagation(); _ndbOpenColsPopover(actionEl.dataset.cwId, actionEl); break;
+    case 'ndb-col-add':    event.stopPropagation(); _ndbAddColumn(actionEl.dataset.cwId, actionEl.dataset.optId); break;
+    case 'ndb-col-remove': event.stopPropagation(); _ndbRemoveColumn(actionEl.dataset.cwId, parseInt(actionEl.dataset.colIdx, 10)); break;
+    case 'ndb-col-move':   event.stopPropagation(); _ndbMoveColumn(actionEl.dataset.cwId, parseInt(actionEl.dataset.colIdx, 10), parseInt(actionEl.dataset.dir, 10)); break;
+    case 'ndb-peek-close': event.stopPropagation(); _ndbClosePeek(); break;
+    case 'ndb-peek-nav':   event.stopPropagation(); _ndbPeekNav(parseInt(actionEl.dataset.dir, 10)); break;
+    case 'ndb-peek-size':  event.stopPropagation(); _ndbSetPeekFraction(actionEl.dataset.frac); break;
     case 'cw-create-select-field': event.stopPropagation(); _selectCreateWidgetField(actionEl.dataset.cwId); break;
     case 'cw-create-set-x':        event.stopPropagation(); _setCreateWidgetHeatmapAxis('x', actionEl.dataset.cwId); break;
     case 'cw-create-set-y':        event.stopPropagation(); _setCreateWidgetHeatmapAxis('y', actionEl.dataset.cwId); break;
@@ -19239,7 +19306,746 @@ function renderAllCustomWidgets(trades) {
     if (def.type === 'bars')         renderCustomBars(def, trades);
     else if (def.type === 'heatmap') renderCustomHeatmap(def, trades);
     else if (def.type === 'table')   renderCustomTable(def, trades);
+    else if (def.type === 'notiondb') renderCustomNotionDb(def, trades);
   }
+}
+
+// ===================================================================
+// Notion Database widget (2026-12-15) — custom widget type 'notiondb'
+// ===================================================================
+// One row per trade of the filtered dataset, one column per property picked
+// in Create Widget (editable later from the "+" / Columns button). Read-only:
+// clicking a row outlines it and opens the trade in a right-side "peek" panel
+// (all its properties + screenshots + Open in Notion). The peek's left edge
+// drags to any width, persisted in NDB_PEEK_WIDTH_KEY.
+// State uses `var` so a boot-time call can never hit a TDZ.
+var NDB_PEEK_WIDTH_KEY = 'ndbPeekWidth_v1';
+var NDB_PEEK_MIN_W = 320;
+var NDB_COL_MIN_W = 48;
+var NDB_DEFAULT_COL_W = { outcome: 130, tag: 150, number: 90, date: 170, bool: 70, url: 80, text: 260 };
+var NDB_TYPE_ICON = { outcome: '◉', tag: '≡', number: '#', date: '◷', bool: '☑', url: '↗', text: '¶' };
+var NDB_OUTCOME_LABEL = { TP: 'Take profit', SL: 'Stop loss', 'BE-TP': 'BE · TP', 'BE-SL': 'BE · SL', BE: 'Break-even' };
+var _ndbRows = {};             // cwId → trades in rendered (sorted) order
+var _ndbSel = null;            // { cwId, uid, trade } — outlined row + peek trade
+var _ndbPeekKeyHandler = null;
+var _ndbPropMetaCache = null;  // { stamp, map } — lowercased prop name → widget-property option
+var _ndbColResize = null;      // live column drag state
+var _ndbColResizeEndedAt = 0;
+var _ndbPop = null;            // { cwId, query } — open Columns popover
+var _ndbPopCloser = null;
+var _ndbInstalled = false;
+
+/* How a column / property renders. `opt` is a getAvailableWidgetProperties()
+   option ({ key, source, inferredType, isRecommended }). */
+function _ndbDisplayFor(opt) {
+  const key = opt?.key;
+  const type = String(opt?.inferredType || '');
+  if (opt?.source === 'mapped') {
+    if (key === 'outcome') return 'outcome';
+    const pt = (JOURNAL_DIMS.find(d => d.key === key) || {}).propType || '';
+    if (pt === 'number') return 'number';
+    if (pt === 'date') return 'date';
+    if (pt === 'checkbox') return 'bool';
+    if (pt === 'url' || pt === 'formula') return 'url';
+    if (pt === 'select' || pt === 'multiselect') return 'tag';
+  }
+  if (type === 'number') return 'number';
+  if (type === 'date') return 'date';
+  if (type === 'boolean') return 'bool';
+  if (type === 'url/file') return 'url';
+  if (type === 'multi-select') return 'tag';
+  return opt?.isRecommended ? 'tag' : 'text';
+}
+
+function _ndbColumnFromOption(opt) {
+  return {
+    key: opt.key,
+    label: opt.label || opt.key,
+    source: opt.source || 'mapped',
+    inferredType: opt.inferredType || 'text',
+    display: _ndbDisplayFor(opt),
+  };
+}
+
+function _ndbScalar(raw) {
+  if (raw === null || raw === undefined) return '';
+  if (Array.isArray(raw)) return raw.map(v => (v && typeof v === 'object') ? _flattenApiWidgetValue(v) : String(v ?? '').trim()).filter(Boolean).join(', ');
+  if (typeof raw === 'object') return _flattenApiWidgetValue(raw);
+  return String(raw).trim();
+}
+function _ndbNum(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  const s = _ndbScalar(raw).replace(',', '.');
+  if (!s) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+function _ndbBool(raw) {
+  if (raw === true) return true;
+  return /^(true|1|yes|oui|x|✓)$/i.test(_ndbScalar(raw));
+}
+function _ndbDateMs(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (m) return Date.UTC(+m[1], +m[2] - 1, +m[3]);
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) ? ms : null;
+}
+function _ndbFmtDate(s) {
+  if (!s) return '';
+  const ms = _ndbDateMs(s);
+  if (ms == null) return s;
+  const hasTime = /T\d{2}:\d{2}/.test(s) && !/T00:00(:00(\.0+)?)?(Z|[+-]00:00)?$/.test(s);
+  const d = new Date(ms);
+  const day = d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', ...(hasTime ? {} : { timeZone: 'UTC' }) });
+  return hasTime ? `${day} ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : day;
+}
+function _ndbFmtNum(n) {
+  if (n == null) return '';
+  return Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100);
+}
+function _ndbTagClass(v) {
+  let h = 0;
+  const s = String(v);
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return 'ndb-tag-c' + ((Math.abs(h) % 8) + 1);
+}
+function _ndbOutcomeCls(t) {
+  return { TP: 'tp', SL: 'sl', 'BE-TP': 'betp', 'BE-SL': 'besl', BE: 'be' }[t?.outcome] || 'be';
+}
+
+/* HTML for one value (cell or peek property). `raw` is the property's raw
+   value; `t` the trade (outcome colour). Every value is escaped. */
+function _ndbValueHtml(raw, display, inferredType, t) {
+  const empty = '<span class="ndb-empty-val">Empty</span>';
+  if (display === 'outcome') {
+    const txt = _ndbScalar(raw);
+    if (!txt && !t?.outcome) return empty;
+    const label = NDB_OUTCOME_LABEL[txt] || txt || NDB_OUTCOME_LABEL[t.outcome] || t.outcome;
+    return `<span class="ndb-tag ndb-oc ndb-oc-${_ndbOutcomeCls(t)}">${_escapeHtml(label)}</span>`;
+  }
+  if (display === 'tag') {
+    const vals = _cwExpandFieldValues(raw, inferredType === 'multi-select' ? 'multi-select' : '');
+    if (!vals.length) return empty;
+    return `<span class="ndb-tags">${vals.map(v => `<span class="ndb-tag ${_ndbTagClass(v)}">${_escapeHtml(v)}</span>`).join('')}</span>`;
+  }
+  if (display === 'number') {
+    const n = _ndbNum(raw);
+    return n == null ? empty : `<span class="ndb-num">${_ndbFmtNum(n)}</span>`;
+  }
+  if (display === 'date') {
+    const s = _ndbScalar(raw);
+    return s ? `<span class="ndb-date">${_escapeHtml(_ndbFmtDate(s))}</span>` : empty;
+  }
+  if (display === 'bool') {
+    return `<span class="ndb-check${_ndbBool(raw) ? ' is-on' : ''}" aria-hidden="true">✓</span>`;
+  }
+  if (display === 'url') {
+    const s = _ndbScalar(raw);
+    if (!s) return empty;
+    if (!/^https?:\/\//i.test(s)) return `<span class="ndb-text">${_escapeHtml(s)}</span>`;
+    let host = s;
+    try { host = new URL(s).hostname.replace(/^www\./, ''); } catch (_) {}
+    return `<a class="ndb-link" href="${_escapeAttr(s)}" target="_blank" rel="noopener noreferrer" title="${_escapeAttr(s)}">↗ ${_escapeHtml(host)}</a>`;
+  }
+  const s = _ndbScalar(raw);
+  return s ? `<span class="ndb-text">${_escapeHtml(s)}</span>` : empty;
+}
+
+function _ndbCellRaw(t, col) {
+  return _cwGetFieldValue(t, col.key, null, col.source);
+}
+
+/* Sort value: number, epoch ms or lowercased string; null = empty (always last). */
+function _ndbSortVal(t, col) {
+  const raw = _ndbCellRaw(t, col);
+  if (col.display === 'number') return _ndbNum(raw);
+  if (col.display === 'date') { const s = _ndbScalar(raw); return s ? _ndbDateMs(s) : null; }
+  if (col.display === 'bool') return _ndbBool(raw) ? 1 : 0;
+  if (col.display === 'outcome') return String(t?.outcome || _ndbScalar(raw) || '').toLowerCase() || null;
+  const s = _ndbScalar(raw);
+  return s ? s.toLowerCase() : null;
+}
+
+function _ndbSortTrades(trades, def) {
+  const list = (trades || []).slice();
+  const key = def?.settings?.sortKey;
+  const col = key ? (def.columns || []).find(c => c.key === key) : null;
+  if (!col) return list;
+  const dir = def.settings.sortDir === 'desc' ? -1 : 1;
+  const vals = new Map(list.map(t => [t, _ndbSortVal(t, col)]));
+  return list.sort((a, b) => {
+    const va = vals.get(a), vb = vals.get(b);
+    if (va == null && vb == null) return 0;
+    if (va == null) return 1;
+    if (vb == null) return -1;
+    if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
+    return String(va).localeCompare(String(vb), undefined, { numeric: true }) * dir;
+  });
+}
+
+function _ndbColWidth(def, col) {
+  const w = def?.settings?.colWidths?.[col.key];
+  return Number.isFinite(w) ? w : (NDB_DEFAULT_COL_W[col.display] || 150);
+}
+
+function _ndbIsSelected(cwId, t) {
+  if (!_ndbSel || _ndbSel.cwId !== cwId) return false;
+  return t === _ndbSel.trade || (!!_ndbSel.uid && _tradeStableUid(t) === _ndbSel.uid);
+}
+
+function _ndbWidgetInnerHTML(def) {
+  return `
+    <div class="cc-head cc-head-spaced">
+      <span class="cc-title">${_escapeHtml(def.label)}</span>
+      <div class="cc-head-controls cc-head-controls-sm">
+        <button class="cc-tab ndb-cols-btn" type="button" data-action="ndb-cols-open" data-cw-id="${_escapeAttr(def.id)}"
+                title="Add, remove or reorder columns">Columns</button>
+      </div>
+    </div>
+    <div class="ndb-host" id="ndb-host-${_escapeAttr(def.id)}"></div>`;
+}
+
+function renderCustomNotionDb(def, trades) {
+  _ndbInstallOnce();
+  const root = document.querySelector(`.gs-widget[data-cw-id="${CSS.escape(def.id)}"]`);
+  const host = root?.querySelector('.ndb-host');
+  if (!host) return;
+  const cols = Array.isArray(def.columns) ? def.columns : [];
+  const list = _ndbSortTrades(trades, def);
+  _ndbRows[def.id] = list;
+
+  const prevScroll = host.querySelector('.ndb-scroll');
+  const keepTop = prevScroll ? prevScroll.scrollTop : 0;
+  const keepLeft = prevScroll ? prevScroll.scrollLeft : 0;
+
+  const cwAttr = `data-cw-id="${_escapeAttr(def.id)}"`;
+  const sortKey = def.settings?.sortKey || '';
+  const sortDir = def.settings?.sortDir === 'desc' ? 'desc' : 'asc';
+  const widths = cols.map(c => _ndbColWidth(def, c));
+  const totalW = widths.reduce((s, w) => s + w, 0) + 48;
+
+  const colgroup = `<colgroup>${cols.map((c, i) => `<col style="width:${widths[i]}px">`).join('')}<col></colgroup>`;
+  const head = cols.map(c => {
+    const on = c.key === sortKey;
+    const arrow = on ? `<span class="ndb-th-arrow">${sortDir === 'desc' ? '↓' : '↑'}</span>` : '';
+    return `<th class="ndb-th${on ? ' is-sorted' : ''}" data-action="ndb-sort" ${cwAttr} data-col-key="${_escapeAttr(c.key)}" title="Sort by ${_escapeAttr(c.label)}">
+        <span class="ndb-th-inner"><span class="ndb-th-icon">${NDB_TYPE_ICON[c.display] || '¶'}</span><span class="ndb-th-label">${_escapeHtml(c.label)}</span>${arrow}</span>
+        <span class="ndb-col-resize" title="Drag to resize"></span>
+      </th>`;
+  }).join('');
+  const addTh = `<th class="ndb-th-add"><button type="button" class="ndb-add-btn" data-action="ndb-cols-open" ${cwAttr} title="Add a property">+</button></th>`;
+
+  let body;
+  if (!cols.length) {
+    body = `<tr class="ndb-empty-row"><td colspan="1">No columns yet — click + to add properties.</td></tr>`;
+  } else if (!list.length) {
+    body = `<tr class="ndb-empty-row"><td colspan="${cols.length + 1}">${EMPTY_STATE_MSG}</td></tr>`;
+  } else {
+    body = list.map((t, i) => {
+      const cells = cols.map(c => `<td class="ndb-td ndb-td-${c.display}">${_ndbValueHtml(_ndbCellRaw(t, c), c.display, c.inferredType, t)}</td>`).join('');
+      return `<tr class="ndb-row${_ndbIsSelected(def.id, t) ? ' is-selected' : ''}" data-action="ndb-row-open" ${cwAttr} data-ndb-idx="${i}">${cells}<td class="ndb-td ndb-td-fill"></td></tr>`;
+    }).join('');
+  }
+
+  // Footer: COUNT under the first column, SUM under numeric columns.
+  const foot = cols.length ? cols.map((c, i) => {
+    if (i === 0) return `<td>Count<span class="ndb-tf-val">${list.length}</span></td>`;
+    if (c.display !== 'number') return '<td></td>';
+    let sum = 0, n = 0;
+    for (const t of list) { const v = _ndbNum(_ndbCellRaw(t, c)); if (v != null) { sum += v; n++; } }
+    return n ? `<td class="ndb-tf-num">Sum<span class="ndb-tf-val">${_ndbFmtNum(sum)}</span></td>` : '<td></td>';
+  }).join('') + '<td></td>' : '';
+
+  host.innerHTML = `
+    <div class="ndb-scroll">
+      <table class="ndb-table" style="width:${totalW}px">
+        ${colgroup}
+        <thead><tr>${head}${addTh}</tr></thead>
+        <tbody>${body}</tbody>
+        ${foot ? `<tfoot><tr>${foot}</tr></tfoot>` : ''}
+      </table>
+    </div>`;
+  const sc = host.querySelector('.ndb-scroll');
+  if (sc && (keepTop || keepLeft)) { sc.scrollTop = keepTop; sc.scrollLeft = keepLeft; }
+}
+
+/* The layout slot embeds a copy of every custom widget definition
+   (dynamicWidgets[].definition) and _loadSectionSlot restores it at boot, so
+   a def change must be re-snapshotted or it reverts on reload. Same autosave
+   path as a widget drag, without flagging the layout preset as modified. */
+function _ndbPersistDefSnapshot() {
+  if (!_grid || typeof _saveActiveSlotLive !== 'function') return;
+  if (typeof _isShareMode === 'function' && _isShareMode()) return;
+  const prev = _suppressDirty;
+  _suppressDirty = true;
+  try { _saveActiveSlotLive(); } catch (e) { console.warn('[NotionDB] layout snapshot failed:', e?.message || e); }
+  finally { _suppressDirty = prev; }
+}
+
+function _ndbRerender(cwId) {
+  const def = _loadCustomWidgetDefs().find(d => d.id === cwId && d.type === 'notiondb');
+  if (def) renderCustomNotionDb(def, getFiltered());
+}
+
+function _ndbHandleSort(cwId, key, event) {
+  if (event?.target?.closest?.('.ndb-col-resize') || Date.now() - _ndbColResizeEndedAt < 250) return;
+  if (!cwId || !key) return;
+  _updateCustomWidgetDef(cwId, d => {
+    const s = d.settings || {};
+    let sortKey = key, sortDir = 'asc';
+    if (s.sortKey === key) {
+      if (s.sortDir !== 'desc') sortDir = 'desc';
+      else sortKey = '';
+    }
+    return { ...d, settings: { ...s, sortKey, sortDir } };
+  });
+  _ndbPersistDefSnapshot();
+  _ndbRerender(cwId);
+}
+
+// ── Column resize (pointer drag on the header's right edge) ──
+function _ndbInstallOnce() {
+  if (_ndbInstalled) return;
+  _ndbInstalled = true;
+  document.addEventListener('pointerdown', (e) => {
+    const handle = e.target.closest?.('.ndb-col-resize');
+    if (!handle) return;
+    const th = handle.closest('th');
+    const table = handle.closest('table');
+    const cwId = th?.dataset.cwId;
+    const key = th?.dataset.colKey;
+    const colEl = table?.querySelectorAll('col')[th.cellIndex];
+    if (!th || !table || !colEl || !cwId || !key) return;
+    e.preventDefault();
+    e.stopPropagation();
+    _ndbColResize = {
+      cwId, key, colEl, table, handle,
+      startX: e.clientX,
+      startW: th.getBoundingClientRect().width,
+      startTableW: table.getBoundingClientRect().width,
+      w: th.getBoundingClientRect().width,
+    };
+    handle.classList.add('is-dragging');
+    document.body.classList.add('ndb-col-resizing');
+  }, true);
+  document.addEventListener('pointermove', (e) => {
+    const st = _ndbColResize;
+    if (!st) return;
+    const w = Math.max(NDB_COL_MIN_W, Math.min(1200, st.startW + (e.clientX - st.startX)));
+    st.w = w;
+    st.colEl.style.width = w + 'px';
+    st.table.style.width = Math.max(0, st.startTableW + (w - st.startW)) + 'px';
+  });
+  const end = () => {
+    const st = _ndbColResize;
+    if (!st) return;
+    _ndbColResize = null;
+    _ndbColResizeEndedAt = Date.now();
+    st.handle.classList.remove('is-dragging');
+    document.body.classList.remove('ndb-col-resizing');
+    const w = Math.round(st.w);
+    _updateCustomWidgetDef(st.cwId, d => ({
+      ...d,
+      settings: { ...(d.settings || {}), colWidths: { ...((d.settings || {}).colWidths || {}), [st.key]: w } },
+    }));
+    _ndbPersistDefSnapshot();
+  };
+  document.addEventListener('pointerup', end);
+  document.addEventListener('pointercancel', end);
+}
+
+// ── Columns popover (add / remove / reorder) ──
+function _ndbCloseColsPopover() {
+  document.getElementById('ndb-pop')?.remove();
+  _ndbPop = null;
+  if (_ndbPopCloser) {
+    document.removeEventListener('mousedown', _ndbPopCloser, true);
+    document.removeEventListener('keydown', _ndbPopCloser, true);
+    window.removeEventListener('scroll', _ndbPopCloser, true);
+    _ndbPopCloser = null;
+  }
+}
+
+function _ndbOpenColsPopover(cwId, anchorEl) {
+  if (_ndbPop && _ndbPop.cwId === cwId) { _ndbCloseColsPopover(); return; }
+  _ndbCloseColsPopover();
+  _ndbPop = { cwId, query: '' };
+  const pop = document.createElement('div');
+  pop.id = 'ndb-pop';
+  pop.className = 'ndb-pop';
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', 'Columns');
+  document.body.appendChild(pop);
+  _ndbRenderColsPopover();
+  const r = anchorEl.getBoundingClientRect();
+  const pw = pop.offsetWidth, ph = pop.offsetHeight;
+  const left = Math.max(8, Math.min(window.innerWidth - pw - 8, r.right - pw));
+  const top = (r.bottom + 6 + ph > window.innerHeight - 8) ? Math.max(8, r.top - ph - 6) : r.bottom + 6;
+  pop.style.left = left + 'px';
+  pop.style.top = top + 'px';
+  pop.querySelector('.ndb-pop-search')?.focus();
+  // Fixed-positioned: it can't follow its button, so any outside scroll closes it.
+  _ndbPopCloser = (e) => {
+    if (e.type === 'keydown') { if (e.key === 'Escape') { e.stopPropagation(); _ndbCloseColsPopover(); } return; }
+    // (A table re-render restores .ndb-scroll's offset, which fires scroll: ignore it.)
+    if (e.type === 'scroll') { if (!e.target?.closest?.('#ndb-pop, .ndb-scroll')) _ndbCloseColsPopover(); return; }
+    if (e.target.closest?.('#ndb-pop') || e.target.closest?.('[data-action="ndb-cols-open"]')) return;
+    _ndbCloseColsPopover();
+  };
+  setTimeout(() => {
+    if (!_ndbPopCloser) return;
+    document.addEventListener('mousedown', _ndbPopCloser, true);
+    document.addEventListener('keydown', _ndbPopCloser, true);
+    window.addEventListener('scroll', _ndbPopCloser, true);
+  }, 0);
+}
+
+function _ndbColsAvailable(def) {
+  const { mappedFields, sourceFields } = getAvailableWidgetProperties();
+  const used = new Set((def.columns || []).map(c => c.source + ':' + c.key));
+  return [...mappedFields, ...sourceFields].filter(o => !used.has(o.source + ':' + o.key));
+}
+
+function _ndbRenderColsAddList() {
+  const pop = document.getElementById('ndb-pop');
+  const host = pop?.querySelector('.ndb-pop-add-list');
+  const def = _ndbPop && _loadCustomWidgetDefs().find(d => d.id === _ndbPop.cwId);
+  if (!host || !def) return;
+  const q = String(_ndbPop.query || '').trim().toLowerCase();
+  const avail = _ndbColsAvailable(def).filter(o => !q || String(o.label || '').toLowerCase().includes(q));
+  host.innerHTML = avail.length
+    ? avail.map(o => {
+        const disp = _ndbDisplayFor(o);
+        return `<button type="button" class="ndb-pop-add" data-action="ndb-col-add" data-cw-id="${_escapeAttr(def.id)}" data-opt-id="${_escapeAttr(o.id)}">
+          <span class="ndb-pop-icon">${NDB_TYPE_ICON[disp] || '¶'}</span>
+          <span class="ndb-pop-label">${_escapeHtml(o.label)}</span>
+          <span class="ndb-pop-type">${_escapeHtml(o.source === 'mapped' ? 'mapped' : o.inferredType || '')}</span>
+        </button>`;
+      }).join('')
+    : `<div class="ndb-pop-empty">${q ? 'No property matches this search.' : 'Every property is already a column.'}</div>`;
+}
+
+function _ndbRenderColsPopover() {
+  const pop = document.getElementById('ndb-pop');
+  const def = _ndbPop && _loadCustomWidgetDefs().find(d => d.id === _ndbPop.cwId);
+  if (!pop || !def) return;
+  const cols = def.columns || [];
+  const cwAttr = `data-cw-id="${_escapeAttr(def.id)}"`;
+  const rows = cols.map((c, i) => `
+    <div class="ndb-pop-row">
+      <span class="ndb-pop-icon">${NDB_TYPE_ICON[c.display] || '¶'}</span>
+      <span class="ndb-pop-label">${_escapeHtml(c.label)}</span>
+      <button type="button" class="ndb-pop-mini" data-action="ndb-col-move" ${cwAttr} data-col-idx="${i}" data-dir="-1" title="Move left"${i === 0 ? ' disabled' : ''}>↑</button>
+      <button type="button" class="ndb-pop-mini" data-action="ndb-col-move" ${cwAttr} data-col-idx="${i}" data-dir="1" title="Move right"${i === cols.length - 1 ? ' disabled' : ''}>↓</button>
+      <button type="button" class="ndb-pop-mini" data-action="ndb-col-remove" ${cwAttr} data-col-idx="${i}" title="Remove column">✕</button>
+    </div>`).join('');
+  const prevQuery = _ndbPop.query || '';
+  pop.innerHTML = `
+    <div class="ndb-pop-title">Columns · ${cols.length}</div>
+    <div class="ndb-pop-cols">${rows || '<div class="ndb-pop-empty">No columns yet.</div>'}</div>
+    <div class="ndb-pop-title">Add a property</div>
+    <input type="text" class="ndb-pop-search" placeholder="Search property…" autocomplete="off" spellcheck="false" value="${_escapeAttr(prevQuery)}">
+    <div class="ndb-pop-add-list"></div>`;
+  const input = pop.querySelector('.ndb-pop-search');
+  input.addEventListener('input', () => { if (_ndbPop) { _ndbPop.query = input.value; _ndbRenderColsAddList(); } });
+  _ndbRenderColsAddList();
+}
+
+function _ndbMutateColumns(cwId, mutator) {
+  _updateCustomWidgetDef(cwId, d => {
+    const cols = mutator((d.columns || []).slice());
+    const first = cols[0];
+    return {
+      ...d,
+      columns: cols,
+      field: first ? first.key : '',
+      fieldLabel: first ? first.label : '',
+      settings: { ...(d.settings || {}), sortKey: cols.some(c => c.key === d.settings?.sortKey) ? d.settings.sortKey : '' },
+    };
+  });
+  _ndbPersistDefSnapshot();
+  _ndbRerender(cwId);
+  if (_ndbPop && _ndbPop.cwId === cwId) {
+    const scroll = document.querySelector('#ndb-pop .ndb-pop-add-list')?.scrollTop || 0;
+    _ndbRenderColsPopover();
+    const list = document.querySelector('#ndb-pop .ndb-pop-add-list');
+    if (list) list.scrollTop = scroll;
+  }
+  if (typeof _renderCreateWidgetList === 'function') _renderCreateWidgetList();
+}
+
+function _ndbAddColumn(cwId, optId) {
+  const opt = _getCreateWidgetSelectionById(optId);
+  if (!opt) return;
+  _ndbMutateColumns(cwId, cols => cols.some(c => c.key === opt.key && c.source === opt.source) ? cols : [...cols, _ndbColumnFromOption(opt)]);
+}
+function _ndbRemoveColumn(cwId, idx) {
+  _ndbMutateColumns(cwId, cols => { cols.splice(idx, 1); return cols; });
+}
+function _ndbMoveColumn(cwId, idx, dir) {
+  _ndbMutateColumns(cwId, cols => {
+    const j = idx + dir;
+    if (idx < 0 || j < 0 || idx >= cols.length || j >= cols.length) return cols;
+    [cols[idx], cols[j]] = [cols[j], cols[idx]];
+    return cols;
+  });
+}
+
+// ── Row selection + peek panel ──
+function _ndbOpenRow(cwId, idx) {
+  const t = _ndbRows[cwId]?.[idx];
+  if (!t) return;
+  _ndbSel = { cwId, uid: _tradeStableUid(t), trade: t };
+  _ndbSyncRowOutline();
+  _ndbOpenPeek();
+}
+
+function _ndbSyncRowOutline() {
+  document.querySelectorAll('.ndb-row.is-selected').forEach(r => r.classList.remove('is-selected'));
+  if (!_ndbSel) return;
+  const list = _ndbRows[_ndbSel.cwId] || [];
+  const idx = list.findIndex(t => _ndbIsSelected(_ndbSel.cwId, t));
+  if (idx < 0) return;
+  const row = document.querySelector(`.gs-widget[data-cw-id="${CSS.escape(_ndbSel.cwId)}"] .ndb-row[data-ndb-idx="${idx}"]`);
+  if (row) {
+    row.classList.add('is-selected');
+    row.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+function _ndbPeekNav(dir) {
+  if (!_ndbSel) return;
+  const list = _ndbRows[_ndbSel.cwId] || [];
+  const cur = list.findIndex(t => _ndbIsSelected(_ndbSel.cwId, t));
+  const next = list[cur + dir];
+  if (cur < 0 || !next) return;
+  _ndbSel = { cwId: _ndbSel.cwId, uid: _tradeStableUid(next), trade: next };
+  _ndbSyncRowOutline();
+  _ndbRenderPeek();
+}
+
+function _ndbLoadPeekWidth() {
+  const n = Number(localStorage.getItem(NDB_PEEK_WIDTH_KEY));
+  return Number.isFinite(n) && n > 0 ? n : 520;
+}
+
+function _ndbApplyPeekWidth(w) {
+  const el = document.getElementById('ndb-peek');
+  if (!el) return 0;
+  const max = window.innerWidth;
+  const width = Math.round(Math.max(Math.min(NDB_PEEK_MIN_W, max), Math.min(max, w)));
+  el.style.width = width + 'px';
+  el.querySelectorAll('[data-action="ndb-peek-size"]').forEach(b => {
+    b.classList.toggle('is-active', Math.abs(width - Math.round(max * Number(b.dataset.frac))) <= 4);
+  });
+  return width;
+}
+
+function _ndbSetPeekFraction(frac) {
+  const f = Number(frac);
+  if (!Number.isFinite(f) || f <= 0 || f > 1) return;
+  const w = _ndbApplyPeekWidth(window.innerWidth * f);
+  try { localStorage.setItem(NDB_PEEK_WIDTH_KEY, String(w)); } catch (_) {}
+}
+
+function _ndbEnsurePeek() {
+  let el = document.getElementById('ndb-peek');
+  if (el) return el;
+  el = document.createElement('aside');
+  el.id = 'ndb-peek';
+  el.className = 'ndb-peek';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-label', 'Trade details');
+  el.innerHTML = '<div class="ndb-peek-resize" title="Drag to resize"></div><div class="ndb-peek-inner"></div>';
+  document.body.appendChild(el);
+  const handle = el.querySelector('.ndb-peek-resize');
+  handle.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    el.classList.add('is-resizing');
+    document.body.classList.add('ndb-peek-resizing');
+    const move = (ev) => _ndbApplyPeekWidth(window.innerWidth - ev.clientX);
+    const up = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', up);
+      el.classList.remove('is-resizing');
+      document.body.classList.remove('ndb-peek-resizing');
+      try { localStorage.setItem(NDB_PEEK_WIDTH_KEY, String(Math.round(el.getBoundingClientRect().width))); } catch (_) {}
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+    handle.addEventListener('pointercancel', up);
+  });
+  window.addEventListener('resize', () => {
+    if (el.classList.contains('is-open')) _ndbApplyPeekWidth(_ndbLoadPeekWidth());
+  });
+  return el;
+}
+
+function _ndbOpenPeek() {
+  const el = _ndbEnsurePeek();
+  _ndbRenderPeek();
+  _ndbApplyPeekWidth(_ndbLoadPeekWidth());
+  el.classList.add('is-open');
+  if (!_ndbPeekKeyHandler) {
+    _ndbPeekKeyHandler = (e) => {
+      // The lightbox and the Columns popover own their keys while open.
+      if (document.getElementById('img-lightbox-overlay') || document.getElementById('ndb-pop')) return;
+      const tag = String(e.target?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
+      if (e.key === 'Escape') { _ndbClosePeek(); }
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        _ndbPeekNav(e.key === 'ArrowDown' ? 1 : -1);
+      }
+    };
+    window.addEventListener('keydown', _ndbPeekKeyHandler, true);
+  }
+}
+
+function _ndbClosePeek() {
+  document.getElementById('ndb-peek')?.classList.remove('is-open');
+  _ndbSel = null;
+  _ndbSyncRowOutline();
+  if (_ndbPeekKeyHandler) {
+    window.removeEventListener('keydown', _ndbPeekKeyHandler, true);
+    _ndbPeekKeyHandler = null;
+  }
+}
+
+/* lowercased property name → widget-property option, memoized per dataset. */
+function _ndbPropMeta() {
+  const ctx = getActiveDataSourceContext();
+  const items = appState.trades?.items || [];
+  const stamp = `${ctx.mode}|${(ctx.rawRows || []).length}|${items.length}`;
+  if (_ndbPropMetaCache && _ndbPropMetaCache.stamp === stamp) return _ndbPropMetaCache.map;
+  const map = new Map();
+  try {
+    const { mappedFields, sourceFields } = getAvailableWidgetProperties();
+    for (const o of sourceFields) map.set(String(o.key).toLowerCase(), o);
+    for (const o of mappedFields) {
+      if (o.csvColumnName) map.set(String(o.csvColumnName).toLowerCase(), o);
+    }
+  } catch (_) {}
+  _ndbPropMetaCache = { stamp, map };
+  return map;
+}
+
+/* Every property of a trade as [{ name, display, inferredType, raw }]:
+   the raw Notion / CSV row when it is cached (all properties, empty ones
+   included), else the baked extras, else the mapped journal dims (demo). */
+function _ndbPeekProps(t) {
+  const mode = localStorage.getItem(DS_KEY) || 'demo';
+  const out = [];
+  const skip = k => !k || k.startsWith('_') || _NOTION_EXTRAS_SYSTEM_KEYS.has(k);
+  const meta = _ndbPropMeta();
+  const guess = (v) => {
+    if (typeof v === 'boolean') return 'bool';
+    if (typeof v === 'number') return 'number';
+    if (Array.isArray(v)) return 'tag';
+    if (v && typeof v === 'object' && typeof v.start === 'string') return 'date';
+    return 'text';
+  };
+  const push = (name, raw) => {
+    const o = meta.get(String(name).toLowerCase());
+    out.push({ name, raw, display: o ? _ndbDisplayFor(o) : guess(raw), inferredType: o?.inferredType || '' });
+  };
+  const raw = (mode === 'api' || mode === 'csv') ? _getRawForTrade(t, mode) : null;
+  if (raw && typeof raw === 'object') {
+    for (const k of Object.keys(raw)) {
+      if (skip(k) || _isNotionFileAndMediaShape(raw[k])) continue;
+      push(k, raw[k]);
+    }
+    if (out.length) return out;
+  }
+  const ex = t.extras && typeof t.extras === 'object' ? t.extras : null;
+  if (ex) {
+    for (const k of Object.keys(ex)) { if (!skip(k)) push(k, ex[k]); }
+    if (out.length) return out;
+  }
+  for (const dim of JOURNAL_DIMS) {
+    if (dim.key === 'notionUrl' || dim.propType === 'url') continue;
+    const v = _cwGetFieldValue(t, dim.key);
+    if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) continue;
+    out.push({ name: _getJournalDimLabel(dim), raw: v, display: _ndbDisplayFor({ key: dim.key, source: 'mapped', isRecommended: true }), inferredType: '' });
+  }
+  return out;
+}
+
+function _ndbShotsHtml(t) {
+  const esc = v => String(v || '').trim().replace(/'/g, "\\'").replace(/"/g, '&quot;');
+  const common = `data-scope="#ndb-peek"
+    data-trade-id="${esc(_getTradeLightboxId(t))}"
+    data-trade-uid="${_escShotAttr(_tradeStableUid(t))}"
+    data-trade-pair="${esc(t.pair)}" data-trade-date="${esc(t.date)}"
+    data-trade-h4before="${esc(t.imgH4Before)}" data-trade-m15before="${esc(t.imgM15)}" data-trade-m15after="${esc(t.imgM15After)}"
+    data-trade-h4before-orig="${esc(t.imgH4BeforeOrig)}" data-trade-m15before-orig="${esc(t.imgM15Orig)}" data-trade-m15after-orig="${esc(t.imgM15AfterOrig)}"${_extraShotDataAttrs(t)}`;
+  const btn = (url, step) => {
+    const u = esc(url);
+    if (!u) return '';
+    const label = _getTradeMediaStepLabel(step);
+    return `<button type="button" class="ndb-shot-btn" data-action="open-img-lightbox" data-img-url="${u}" data-img-step="${step}" ${common} title="${_escapeAttr(label)}">📷 ${_escapeHtml(label)}</button>`;
+  };
+  const byStep = {
+    h4Before: btn(t.imgH4Before, 'h4Before'),
+    m15Before: btn(t.imgM15, 'm15Before'),
+    m15After: btn(t.imgM15After, 'm15After'),
+    ...Object.fromEntries(_EXTRA_SHOT_SLOTS.map(x => [x.step, btn(t[x.field], x.step)])),
+  };
+  return _getScreenshotStepOrder().map(s => byStep[s] || '').join('');
+}
+
+function _ndbRenderPeek() {
+  const el = _ndbEnsurePeek();
+  const inner = el.querySelector('.ndb-peek-inner');
+  const t = _ndbSel?.trade;
+  if (!inner || !t) return;
+  const list = _ndbRows[_ndbSel.cwId] || [];
+  const cur = list.findIndex(x => _ndbIsSelected(_ndbSel.cwId, x));
+  const notionUrl = String(t.notionUrl || '').trim();
+  const rEff = t.effectiveR ?? computeEffectiveRR(t, appState.ui.tpConfig);
+  const rNum = Number.isFinite(rEff) ? rEff : Number(t.r) || 0;
+  const rCls = rNum > 0 ? 'ndb-peek-r-pos' : rNum < 0 ? 'ndb-peek-r-neg' : 'ndb-peek-r-neu';
+  const props = _ndbPeekProps(t);
+  const shots = _ndbShotsHtml(t);
+  const sizeBtn = (frac, label, title) =>
+    `<button type="button" class="ndb-peek-btn" data-action="ndb-peek-size" data-frac="${frac}" title="${title}">${label}</button>`;
+  inner.innerHTML = `
+    <div class="ndb-peek-head">
+      <button type="button" class="ndb-peek-btn" data-action="ndb-peek-close" title="Close (Esc)">✕</button>
+      <button type="button" class="ndb-peek-btn" data-action="ndb-peek-nav" data-dir="-1" title="Previous trade (↑)"${cur <= 0 ? ' disabled' : ''}>↑</button>
+      <button type="button" class="ndb-peek-btn" data-action="ndb-peek-nav" data-dir="1" title="Next trade (↓)"${cur < 0 || cur >= list.length - 1 ? ' disabled' : ''}>↓</button>
+      <span class="ndb-peek-pos">${cur >= 0 ? `${cur + 1} / ${list.length}` : ''}</span>
+      <span class="ndb-peek-spacer"></span>
+      <span class="ndb-peek-sizes">
+        ${sizeBtn('0.3333', '⅓', 'One third of the screen')}
+        ${sizeBtn('0.5', '½', 'Half the screen')}
+        ${sizeBtn('1', 'Full', 'Full screen')}
+      </span>
+      ${notionUrl
+        ? `<button type="button" class="ndb-peek-btn ndb-peek-btn--notion" data-action="open-notion-overlay" data-notion-url="${_escapeAttr(notionUrl)}" title="Edit this trade in Notion">Open in Notion ↗</button>`
+        : ''}
+    </div>
+    <div class="ndb-peek-body">
+      <div class="ndb-peek-title">${_escapeHtml(t.pair || '—')}</div>
+      <div class="ndb-peek-meta">
+        ${t.date ? `<span>${_escapeHtml(_ndbFmtDate(String(t.date)))}</span>` : ''}
+        ${_ndbValueHtml(t.outcome, 'outcome', '', t)}
+        <span class="ndb-peek-r ${rCls}">${rNum > 0 ? '+' : ''}${rNum.toFixed(1)}R</span>
+      </div>
+      ${shots ? `<div class="ndb-peek-shots">${shots}</div>` : ''}
+      <div class="ndb-props">
+        ${props.length ? props.map(p => `
+          <div class="ndb-prop">
+            <span class="ndb-prop-name"><span class="ndb-prop-icon">${NDB_TYPE_ICON[p.display] || '¶'}</span><span class="ndb-prop-name-text" title="${_escapeAttr(p.name)}">${_escapeHtml(p.name)}</span></span>
+            <span class="ndb-prop-val">${_ndbValueHtml(p.raw, p.display, p.inferredType, t)}</span>
+          </div>`).join('') : '<div class="ndb-pop-empty">No properties found for this trade.</div>'}
+      </div>
+      <div class="ndb-peek-foot">Read-only view${notionUrl ? ' — use Open in Notion to edit this trade.' : '.'}</div>
+    </div>`;
+  _ndbApplyPeekWidth(_ndbLoadPeekWidth());
 }
 
 // ── Threshold color helpers for the custom Table widget ────────────────
@@ -23692,6 +24498,7 @@ function hideEmptyWidgets(trades) {
     // Custom widgets: visible when at least one trade has a non-empty value for the mapped field
     const cwDefs = _loadCustomWidgetDefs();
     for (const def of cwDefs) {
+      if (def.type === 'notiondb') { result[def.id] = arr.length > 0; continue; }
       result[def.id] = arr.some(t => {
         const v = _cwGetFieldValue(t, def.field);
         return v !== null && v !== undefined && String(v).trim() !== '';
@@ -28670,8 +29477,11 @@ function _presetShareTrade(t, idx, customDefs, cardExtraKeys) {
   const extras = {};
   const src = t.extras || {};
   for (const def of customDefs) {
-    for (const [fk, fsrc] of [[def.field, def.fieldSource || def.propertySource],
-                              [def.field2, def.field2Source || def.propertySource]]) {
+    const pairs = def.type === 'notiondb' && Array.isArray(def.columns)
+      ? def.columns.map(c => [c.key, c.source])
+      : [[def.field, def.fieldSource || def.propertySource],
+         [def.field2, def.field2Source || def.propertySource]];
+    for (const [fk, fsrc] of pairs) {
       if (!fk) continue;
       const vk = (_CW_DIM_ALIAS[fk]?.value) || fk;
       const top = t[vk];
@@ -29139,6 +29949,7 @@ const _SHARE_MODE_ALLOWED_ACTIONS = new Set([
   'clear-equity-selection', 'set-monthly-mode', 'set-monthly-period', 'toggle-monthly-curve',
   'toggle-setup-detail', 'set-bar-sort', 'set-hour-sort', 'set-sort', 'cycle-sort-col',
   'set-table-sort', 'set-bar-view', 'set-bar-mode', 'set-table-bars-mode', 'set-table-month-split',
+  'ndb-sort', 'ndb-row-open', 'ndb-peek-close', 'ndb-peek-nav', 'ndb-peek-size',
   'set-streak-tab', 'set-cal-mode', 'set-cal-month-sort',
   'set-heatmap-metric', 'set-pair-session-metric', 'pcb-switch-period',
   'set-recovery-view', 'set-recovery-pct', 'toggle-recovery-occ', 'toggle-recovery-section',
@@ -29165,6 +29976,7 @@ const _SHARE_FULL_BLOCKED_ACTIONS = new Set([
   'toggle-account-panel', 'toggle-account-section', 'export-all-data',
   'open-preset-share-popover', 'retry-preset-share-create', 'preset-share-create',
   'open-share-popover', 'retry-share-create', 'refresh-share-link',
+  'ndb-cols-open', 'ndb-col-add', 'ndb-col-remove', 'ndb-col-move',
 ]);
 const _SHARE_FULL_BLOCKED_PREFIX = /^(journal-profile-|notion-|auth-|sw-)/;
 
@@ -41864,6 +42676,7 @@ let _cwCreateFlowState = {
   selectedLabel: '',
   xSelectedId: '',
   ySelectedId: '',
+  ndbIds: [],          // Notion Database: picked columns, in pick order
   searchQuery: '',
   sourceFilter: 'all',
 };
@@ -41898,13 +42711,25 @@ const _CW_TYPE_ICONS = {
     <rect x="10" y="18.5" width="8"  height="3.5" rx="1" opacity=".7"/>
     <rect x="20" y="18.5" width="8"  height="3.5" rx="1" opacity=".55"/>
   </svg>`,
+  notiondb: `<svg class="cw-type-icon" viewBox="0 0 28 22" fill="currentColor" aria-hidden="true">
+    <rect x="0"  y="0"   width="28" height="3.5" rx="1"/>
+    <rect x="0"  y="6"   width="9"  height="3"   rx="1" opacity=".9"/>
+    <rect x="11" y="6"   width="7"  height="3"   rx="1.5" opacity=".55"/>
+    <rect x="20" y="6"   width="8"  height="3"   rx="1" opacity=".4"/>
+    <rect x="0"  y="12"  width="9"  height="3"   rx="1" opacity=".9"/>
+    <rect x="11" y="12"  width="7"  height="3"   rx="1.5" opacity=".55"/>
+    <rect x="20" y="12"  width="8"  height="3"   rx="1" opacity=".4"/>
+    <rect x="0"  y="18"  width="9"  height="3"   rx="1" opacity=".9"/>
+    <rect x="11" y="18"  width="7"  height="3"   rx="1.5" opacity=".55"/>
+    <rect x="20" y="18"  width="8"  height="3"   rx="1" opacity=".4"/>
+  </svg>`,
 };
 
 function _syncCreateWidgetTypeButtons() {
   document.querySelectorAll('.np-widget-creator-btn[data-cw-type]').forEach(btn => {
     const type = btn.getAttribute('data-cw-type');
     const isActive = !!_cwCreateFlowState.open && _cwCreateFlowState.type === type;
-    const label = type === 'heatmap' ? 'Heatmap' : type === 'table' ? 'Table' : 'Bar Chart';
+    const label = type === 'heatmap' ? 'Heatmap' : type === 'table' ? 'Table' : type === 'notiondb' ? 'Notion Database' : 'Bar Chart';
     btn.classList.toggle('is-active', isActive);
     btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
     btn.innerHTML = `${_CW_TYPE_ICONS[type] || ''}<span class="cw-type-label">${isActive ? '✓ ' : ''}${label}</span>`;
@@ -43414,13 +44239,15 @@ function _renderCreateWidgetBuilder() {
   const _searchCaret = _searchHadFocus
     ? { start: _prevSearch.selectionStart, end: _prevSearch.selectionEnd }
     : null;
-  if (!_cwCreateFlowState.open || !['bars', 'heatmap', 'table'].includes(_cwCreateFlowState.type)) {
+  if (!_cwCreateFlowState.open || !['bars', 'heatmap', 'table', 'notiondb'].includes(_cwCreateFlowState.type)) {
     host.innerHTML = '';
     return;
   }
   const { context, mappedFields, sourceFields } = getAvailableWidgetProperties();
   const isHeatmap = _cwCreateFlowState.type === 'heatmap';
   const isTable   = _cwCreateFlowState.type === 'table';
+  const isNdb     = _cwCreateFlowState.type === 'notiondb';
+  const ndbIds    = Array.isArray(_cwCreateFlowState.ndbIds) ? _cwCreateFlowState.ndbIds : [];
   const query = String(_cwCreateFlowState.searchQuery || '').trim().toLowerCase();
   const filter = _cwCreateFlowState.sourceFilter || 'all';
 
@@ -43444,6 +44271,7 @@ function _renderCreateWidgetBuilder() {
   const xSelected = allOptions.find(opt => opt.id === _cwCreateFlowState.xSelectedId) || null;
   const ySelected = allOptions.find(opt => opt.id === _cwCreateFlowState.ySelectedId) || null;
   const canAddHeatmap = !!(xSelected && ySelected && xSelected.id !== ySelected.id);
+  const ndbPicked = ndbIds.map(id => allOptions.find(opt => opt.id === id)).filter(Boolean);
 
   if (!mappedFields.length && !sourceFields.length) {
     host.innerHTML = `
@@ -43476,8 +44304,10 @@ function _renderCreateWidgetBuilder() {
               const isSelected = _cwCreateFlowState.selectedId === opt.id;
               const isX = _cwCreateFlowState.xSelectedId === opt.id;
               const isY = _cwCreateFlowState.ySelectedId === opt.id;
+              const isPicked = isNdb && ndbIds.includes(opt.id);
               const rowStateClass = isHeatmap
                 ? `${isX ? ' is-selected-x' : ''}${isY ? ' is-selected-y' : ''}${isX && isY ? ' is-selected-both' : ''}`
+                : isNdb ? `${isPicked ? ' is-selected' : ''}`
                 : `${isSelected ? ' is-selected' : ''}`;
               const badge = opt.isRecommended
                 ? `<span class="cw-inline-badge">${_escapeHtml(opt.sourceBadge || (opt.source === 'mapped' ? 'MAPPED' : context.label))}</span>`
@@ -43492,6 +44322,11 @@ function _renderCreateWidgetBuilder() {
                             class="cw-inline-axis-btn${isY ? ' is-active' : ''}"
                             data-action="cw-create-set-y"
                             data-cw-id="${_escapeAttr(opt.id)}">${isY ? 'Y Axis' : 'Set Y'}</button>`
+                : isNdb
+                ? `<button type="button"
+                           class="cw-inline-axis-btn${isPicked ? ' is-active' : ''}"
+                           data-action="cw-create-select-field"
+                           data-cw-id="${_escapeAttr(opt.id)}">${isPicked ? `✓ Column ${ndbIds.indexOf(opt.id) + 1}` : 'Add column'}</button>`
                 : `<button type="button"
                            class="cw-inline-continue"
                            data-action="cw-create-continue-inline"
@@ -43502,7 +44337,7 @@ function _renderCreateWidgetBuilder() {
                           class="cw-inline-row-mainbtn"
                           data-action="cw-create-select-field"
                           data-cw-id="${_escapeAttr(opt.id)}"
-                          aria-pressed="${isHeatmap ? (isX || isY ? 'true' : 'false') : (isSelected ? 'true' : 'false')}">
+                          aria-pressed="${isHeatmap ? (isX || isY ? 'true' : 'false') : isNdb ? (isPicked ? 'true' : 'false') : (isSelected ? 'true' : 'false')}">
                     <span class="cw-inline-row-main">
                       <span class="cw-inline-row-label">${_escapeHtml(opt.label)}</span>
                       <span class="cw-inline-row-meta">
@@ -43530,9 +44365,11 @@ function _renderCreateWidgetBuilder() {
 
   const builderTitle = isHeatmap ? 'Heatmap Setup'
                       : isTable   ? 'Table Setup'
+                      : isNdb     ? 'Notion Database Setup'
                       : 'Bar Chart Setup';
   const builderSubtitle = isHeatmap ? 'Select X and Y axes'
                         : isTable   ? 'Select a categorical property'
+                        : isNdb     ? 'Pick the properties to show as columns, in order'
                         : 'Select property';
   host.innerHTML = `
     <div class="cw-inline-builder is-open">
@@ -43569,10 +44406,24 @@ function _renderCreateWidgetBuilder() {
         </div>
         ${canAddHeatmap ? `<button type="button" class="cw-inline-continue" data-action="cw-create-continue">Add +</button>` : ''}
       </div>` : ''}
+      ${isNdb ? `
+      <div class="cw-inline-heatmap-summary">
+        <div class="cw-inline-heatmap-summary-copy">
+          <span class="cw-inline-heatmap-summary-title">${ndbPicked.length ? `${ndbPicked.length} column${ndbPicked.length > 1 ? 's' : ''}` : 'Notion Database'}</span>
+          <span class="cw-inline-heatmap-summary-meta">
+            ${ndbPicked.length
+              ? ndbPicked.map((opt, i) => `<span class="cw-inline-axis-chip is-set">${i + 1}. ${_escapeHtml(opt.label)}</span>`).join('')
+              : '<span class="cw-inline-axis-chip">No column yet</span>'}
+          </span>
+        </div>
+        ${ndbPicked.length ? `<button type="button" class="cw-inline-continue" data-action="cw-create-continue">Create +</button>` : ''}
+      </div>` : ''}
       <div class="cw-inline-body">${content}</div>
       <div class="cw-inline-actions">
         <div class="cw-inline-actions-hint">${isHeatmap
           ? (canAddHeatmap ? 'Add + is ready for the selected X/Y axes.' : 'Choose both X Axis and Y Axis to continue.')
+          : isNdb
+          ? (ndbPicked.length ? 'Create + builds the table. Columns stay editable from the widget.' : 'Pick at least one property to continue.')
           : (_cwCreateFlowState.selectedId ? 'Add + is available on the selected property.' : 'Select a property to continue.')}</div>
         <button type="button" class="cw-create-secondary" data-action="cw-create-close">Cancel</button>
       </div>
@@ -43587,7 +44438,7 @@ function _renderCreateWidgetBuilder() {
 }
 
 function _openCreateWidgetModal(type) {
-  if (!['bars', 'heatmap', 'table'].includes(type)) return;
+  if (!['bars', 'heatmap', 'table', 'notiondb'].includes(type)) return;
   if (_cwCreateFlowState.open && _cwCreateFlowState.type === type) {
     _closeCreateWidgetBuilder();
     return;
@@ -43598,6 +44449,7 @@ function _openCreateWidgetModal(type) {
   _cwCreateFlowState.selectedLabel = '';
   _cwCreateFlowState.xSelectedId = '';
   _cwCreateFlowState.ySelectedId = '';
+  _cwCreateFlowState.ndbIds = [];
   _cwCreateFlowState.searchQuery = '';
   _cwCreateFlowState.sourceFilter = 'all';
   _renderCreateWidgetBuilder();
@@ -43616,6 +44468,7 @@ function _closeCreateWidgetBuilder() {
   _cwCreateFlowState.selectedLabel = '';
   _cwCreateFlowState.xSelectedId = '';
   _cwCreateFlowState.ySelectedId = '';
+  _cwCreateFlowState.ndbIds = [];
   _cwCreateFlowState.searchQuery = '';
   _cwCreateFlowState.sourceFilter = 'all';
   _renderCreateWidgetBuilder();
@@ -43631,6 +44484,14 @@ function _selectCreateWidgetField(optionId) {
   const { mappedFields, sourceFields } = getAvailableWidgetProperties();
   const match = [...mappedFields, ...sourceFields].find(opt => opt.id === optionId);
   if (!match) return;
+  if (_cwCreateFlowState.type === 'notiondb') {
+    const ids = Array.isArray(_cwCreateFlowState.ndbIds) ? _cwCreateFlowState.ndbIds.slice() : [];
+    const at = ids.indexOf(match.id);
+    if (at >= 0) ids.splice(at, 1); else ids.push(match.id);
+    _cwCreateFlowState.ndbIds = ids;
+    _renderCreateWidgetBuilder();
+    return;
+  }
   _cwCreateFlowState.selectedId = match.id;
   _cwCreateFlowState.selectedLabel = match.label;
   _renderCreateWidgetBuilder();
@@ -43698,6 +44559,10 @@ function _handleCreateWidgetContinue() {
       inferredType: selected.inferredType,
       createdFrom: 'widget-builder',
     });
+  } else if (_cwCreateFlowState.type === 'notiondb') {
+    const picked = (_cwCreateFlowState.ndbIds || []).map(_getCreateWidgetSelectionById).filter(Boolean);
+    if (!picked.length) return;
+    _createCustomNotionDbWidget({ columns: picked.map(_ndbColumnFromOption), createdFrom: 'widget-builder' });
   } else if (_cwCreateFlowState.type === 'heatmap') {
     const xSelected = _getCreateWidgetSelectionById(_cwCreateFlowState.xSelectedId);
     const ySelected = _getCreateWidgetSelectionById(_cwCreateFlowState.ySelectedId);
@@ -43748,15 +44613,18 @@ function _renderCreateWidgetList() {
   const rows = sorted.map(def => {
     const isHeatmap = def.type === 'heatmap';
     const isTable   = def.type === 'table';
-    const icon = isHeatmap ? '▦' : isTable ? '⊞' : '▮';
+    const isNdb     = def.type === 'notiondb';
+    const icon = isHeatmap ? '▦' : isTable ? '⊞' : isNdb ? '☰' : '▮';
     const label = _escHTML(def.label || def.field || def.id);
     // Heatmap row shows "X × Y" — field2 holds the X-axis dim (colKey) and
     // field holds the Y-axis dim (rowKey), per the create-widget convention.
     const sub   = isHeatmap
       ? `${_escHTML(def.field2Label || def.field2 || '?')} × ${_escHTML(def.fieldLabel || def.field || '?')}`
+      : isNdb
+      ? (Array.isArray(def.columns) && def.columns.length ? def.columns.map(c => _escHTML(c.label || c.key)).join(' · ') : 'No columns')
       : _escHTML(def.fieldLabel || def.field || '?');
-    const typeBadge = isHeatmap ? 'Heatmap' : isTable ? 'Table' : 'Bar Chart';
-    const typeClass = isHeatmap ? 'cw-list-type-heatmap' : isTable ? 'cw-list-type-table' : 'cw-list-type-bars';
+    const typeBadge = isHeatmap ? 'Heatmap' : isTable ? 'Table' : isNdb ? 'Database' : 'Bar Chart';
+    const typeClass = isHeatmap ? 'cw-list-type-heatmap' : isTable ? 'cw-list-type-table' : isNdb ? 'cw-list-type-notiondb' : 'cw-list-type-bars';
     return `
       <div class="cw-list-item" data-cw-id="${_escapeAttr(def.id)}">
         <span class="cw-list-icon" aria-hidden="true">${icon}</span>
@@ -49656,7 +50524,7 @@ function _msGetWidgetIcon(id) {
   let kind = KIND_BY_ID[id] || 'mixed';
   if (!KIND_BY_ID[id] && id && id.startsWith('w-cust-')) {
     const cwDef = _loadCustomWidgetDefs().find(d => d.id === id);
-    if (cwDef) kind = cwDef.type === 'heatmap' ? 'heatmap' : 'bars';
+    if (cwDef) kind = cwDef.type === 'heatmap' ? 'heatmap' : cwDef.type === 'notiondb' ? 'cells' : 'bars';
   }
   const ICONS = {
     bars:    '<svg viewBox="0 0 24 16" preserveAspectRatio="xMidYMid meet"><rect x="2" y="9" width="3" height="6"/><rect x="7" y="5" width="3" height="10"/><rect x="12" y="2" width="3" height="13"/><rect x="17" y="7" width="3" height="8"/></svg>',
@@ -50512,6 +51380,8 @@ function _injectCustomWidgetHTML() {
         </div>
         ${_renderCustomBarSortToolbarHTML(def.id)}
         <div class="bar-list" id="bars-${_escapeAttr(def.id)}"></div>`;
+    } else if (def.type === 'notiondb') {
+      widget.innerHTML = _ndbWidgetInnerHTML(def);
     } else if (def.type === 'table') {
       widget.innerHTML = `
         <div class="cc-head cc-head-spaced">
@@ -50552,6 +51422,8 @@ function _injectNewCustomWidget(def) {
       </div>
       ${_renderCustomBarSortToolbarHTML(def.id)}
       <div class="bar-list" id="bars-${_escapeAttr(def.id)}"></div>`;
+  } else if (def.type === 'notiondb') {
+    widget.innerHTML = _ndbWidgetInnerHTML(def);
   } else if (def.type === 'table') {
     widget.innerHTML = `
       <div class="cc-head cc-head-spaced">
@@ -50639,6 +51511,7 @@ function _injectNewCustomWidget(def) {
   if (def.type === 'bars')         renderCustomBars(def, filtered);
   else if (def.type === 'heatmap') renderCustomHeatmap(def, filtered);
   else if (def.type === 'table')   renderCustomTable(def, filtered);
+  else if (def.type === 'notiondb') renderCustomNotionDb(def, filtered);
 
   if (typeof _renderHidePopoverList === 'function') _renderHidePopoverList();
 }
@@ -50685,6 +51558,8 @@ function _ensureCustomWidgetInGrid(def) {
       </div>
       ${_renderCustomBarSortToolbarHTML(def.id)}
       <div class="bar-list" id="bars-${_escapeAttr(def.id)}"></div>`;
+  } else if (def.type === 'notiondb') {
+    widget.innerHTML = _ndbWidgetInnerHTML(def);
   } else if (def.type === 'table') {
     widget.innerHTML = `
       <div class="cc-head cc-head-spaced">
@@ -50759,6 +51634,7 @@ function _ensureCustomWidgetInGrid(def) {
     if (def.type === 'bars' && typeof renderCustomBars === 'function') renderCustomBars(def, filtered);
     else if (def.type === 'heatmap' && typeof renderCustomHeatmap === 'function') renderCustomHeatmap(def, filtered);
     else if (def.type === 'table' && typeof renderCustomTable === 'function') renderCustomTable(def, filtered);
+    else if (def.type === 'notiondb' && typeof renderCustomNotionDb === 'function') renderCustomNotionDb(def, filtered);
   } catch (e) {
     console.warn('[CustomWidget] initial render failed for', def.id, e?.message || e);
   }
