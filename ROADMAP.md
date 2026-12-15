@@ -13,6 +13,10 @@ _(none)_
 
 ## TODO — Active
 
+- [ ] **Notion Database widget — valider sur le vrai journal** — Pushé 2026-12-15 (`f906233`, `f6d24ee`), testé seulement sur la démo. Max : vérifier la sidebar (trade card + screenshots en grand) et « Open in Notion ». Pour voir W1 / H4 / H1 & co, les rattacher aux emplacements TV Image 4–6 (Data Setup → Screenshots) : seuls les emplacements de screenshot mappés s'affichent.
+
+- [ ] **Widgets custom Table / Heatmap — réglages perdus au rechargement** — Noté 2026-12-15. Le slot de layout embarque une copie de chaque définition de widget (`dynamicWidgets[].definition`) que `_loadSectionSlot` réapplique au boot : un tri / mode Bars / seuil changé après la dernière sauvegarde de layout revient en arrière. Corrigé pour le Notion Database (`_ndbPersistDefSnapshot`) ; appliquer le même re-snapshot aux handlers `set-table-*`, seuil heatmap et largeur de colonne Table.
+
 - [ ] **Full dashboard share — valider sur un vrai lien** — Pushé 2026-10-26 (`4ebc043`). Le 2026-12-14, le test sur le vrai journal a révélé deux bugs, corrigés (payload 4,2 MB, screenshots manquants — voir Done). Reste à faire par Max après `599dd47` : créer un nouveau lien (Share → Full dashboard, ~3 min), l'ouvrir en fenêtre privée, vérifier rendu + screenshots + persistance par lien, puis l'envoyer au coach.
 
 - [ ] **Share — vérification des screenshots trop lente (~3 min pour 407 trades)** — Noté 2026-12-14. `_presetShareFillMissingMedia` fait ~1 900 HEAD sur Storage, limités par des 429 (réessayés). Ni `storage.list` ni `notion_media_cache` ne sont lisibles en anon. Piste : endpoint backend (`notion-dashboard-api-2`) qui renvoie les slots présents depuis `notion_media_cache` en un appel — déploiement Vercel depuis le Mac de Max. Seulement si l'attente gêne Max.
@@ -98,6 +102,8 @@ _(none)_
 
 ## Done — Last 10
 
+- [x] **Notion Database — nouveau widget dans Create Widget** (2026-12-15) — Demande de Max : une base « comme Notion » dans le dashboard. **Ajout** : bouton « + Notion Database » (pleine largeur sous Bar Chart / Heatmap / Table) ; une ligne par trade filtré, colonnes choisies à la création puis modifiables (bouton + / Columns : ajouter, retirer, réordonner), tags colorés, pastille de résultat, tri au clic sur l'en-tête, largeurs de colonnes réglables, pied COUNT / SUM. Glisser un en-tête pour déplacer une colonne ; clic droit → Remove property. Clic sur une ligne = ligne encadrée + sidebar à droite (bord gauche redimensionnable, ⅓ / ½ / Full, ↑ / ↓, Esc) avec la trade card habituelle, les screenshots en grand (clic → lightbox) et « Open in Notion » ; lecture seule. Testé sur la démo. Commits `f906233`, `f6d24ee`.
+
 - [x] **Raccourcis clavier modifiables dans les settings** (2026-12-15) — Demande de Max. **Ajout** : section Shortcuts dans ⋯ → Display : clic sur une touche puis appui sur la nouvelle (Esc annule, combinaisons Cmd/Ctrl/Alt et touches déjà prises refusées, Reset). Couvre : ajout au groupe (« = » par défaut sur Mac, « + » ailleurs), trade suivant/précédent et screenshot suivant/précédent dans la visionneuse (flèches), mode édition du layout (E). Stocké par appareil (`keyboardShortcuts_v1`, non synchronisé). Testé sur la démo. Commit `74603e6`.
 
 - [x] **Trade cards — numéro de position « 7/20 »** (2026-12-15) — Demande de Max : « 58/410 » sur tous les trades, « 7/20 » dans un segment. Badge = rang de la carte dans la liste du tiroir, placé en bas à droite de la carte à la demande de Max. Commits `2da63cc`, `2346593`.
@@ -115,8 +121,6 @@ _(none)_
 - [x] **Monthly P&L ↔ P&L Calendar ↔ Période — même année** (2026-12-12) — Max : passer le Monthly en Year 2025 devait mettre le Calendar en Annual 2025, et la Période de la sidebar piloter les deux. **Ajout** : année partagée dans les deux sens entre les deux widgets (`_monthlyShowYear` / `_calShowYear`, `_calWantedYear` retenu même sans données) ; Période → widgets en sens unique (`_tfSyncDateWidgets`) : Year/Quarter → année, Month → Calendar en vue Monthly sur ce mois, All Time inchangé ; la bascule « période précédente » de la comparaison suit. Validé live par Max. Commit `8c27051`.
 
 - [x] **Presets sidebar — Duplicate au clic droit + déplacement sans Layout Edit mode** (2026-12-12) — Demande de Max. **Ajout** : clic droit sur toute la carte du preset → Rename / ⧉ Duplicate / Delete ; `duplicatePreset` copie définition + snapshot + overrides + live slot (TP config, filtre RR) sous l'original, nommé « … (copy) », puis l'active. **Drag** : Sortable toujours actif ; l'engrenage ⚙ ne lance plus de drag (cause du panneau Tune qui se développait) et tout panneau ouvert se replie au début du drag (`_collapseTunePanelsForDrag`). Fix au passage : la surbrillance du preset actif disparaissait après un réordonnancement. Validé live par Max. Commit `ff6ba6e`.
-
-- [x] **Share Your Data — Monthly P&L intégré au calendrier annuel + export Copy Image net** (2026-12-08) — Max voulait le Monthly P&L dans la vue Year. Deux essais en widget séparé (sous Equity, puis au-dessus du calendrier) rejetés : ils rétrécissaient les autres widgets, mise en page jugée brouillonne. **Solution retenue** : aucune modification de la grille — chaque mini-mois du calendrier annuel a une fine barre P&L sous son nom (verte/rouge, longueur ∝ |R| du mois / meilleur mois de l'année). **Netteté** : Max voyait le graphique flou dans Copy Image. Root cause : le canvas Equity était dessiné à `devicePixelRatio` (1× sur écran standard) puis étiré par le `scale: 2` de dom-to-image. Fix : pendant `_svExporting`, `_svDrawEquity` dessine en ≥ 2× (capturé 1:1). Validé live par Max sur la démo. JS `?v=1574 → 1578`, CSS `?v=424 → 426`.
 
 ## Update rules for agents
 
