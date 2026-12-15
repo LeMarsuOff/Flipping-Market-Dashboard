@@ -19328,7 +19328,6 @@ var NDB_OUTCOME_LABEL = { TP: 'Take profit', SL: 'Stop loss', 'BE-TP': 'BE · TP
 var _ndbRows = {};             // cwId → trades in rendered (sorted) order
 var _ndbSel = null;            // { cwId, uid, trade } — outlined row + peek trade
 var _ndbPeekKeyHandler = null;
-var _ndbPropMetaCache = null;  // { stamp, map } — lowercased prop name → widget-property option
 var _ndbColResize = null;      // live column drag state
 var _ndbColResizeEndedAt = 0;
 var _ndbPop = null;            // { cwId, query } — open Columns popover
@@ -19424,7 +19423,9 @@ function _ndbValueHtml(raw, display, inferredType, t) {
     return `<span class="ndb-tag ndb-oc ndb-oc-${_ndbOutcomeCls(t)}">${_escapeHtml(label)}</span>`;
   }
   if (display === 'tag') {
-    const vals = _cwExpandFieldValues(raw, inferredType === 'multi-select' ? 'multi-select' : '');
+    const vals = Array.isArray(raw)
+      ? raw.map(v => (v && typeof v === 'object') ? _flattenApiWidgetValue(v) : String(v ?? '').trim()).filter(Boolean)
+      : _cwExpandFieldValues(raw, inferredType === 'multi-select' ? 'multi-select' : '');
     if (!vals.length) return empty;
     return `<span class="ndb-tags">${vals.map(v => `<span class="ndb-tag ${_ndbTagClass(v)}">${_escapeHtml(v)}</span>`).join('')}</span>`;
   }
@@ -19567,6 +19568,10 @@ function renderCustomNotionDb(def, trades) {
     </div>`;
   const sc = host.querySelector('.ndb-scroll');
   if (sc && (keepTop || keepLeft)) { sc.scrollTop = keepTop; sc.scrollLeft = keepLeft; }
+  // Keep an open peek in step with the data (trade-group ＋ state, resolved media).
+  if (_ndbSel && _ndbSel.cwId === def.id && document.getElementById('ndb-peek')?.classList.contains('is-open')) {
+    _ndbRenderPeek();
+  }
 }
 
 /* The layout slot embeds a copy of every custom widget definition
@@ -19652,6 +19657,151 @@ function _ndbInstallOnce() {
   };
   document.addEventListener('pointerup', end);
   document.addEventListener('pointercancel', end);
+
+  // Header drag-to-reorder: press on a header, move > 5px → drag mode.
+  // A plain click (no movement) still sorts.
+  document.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || _ndbColResize) return;
+    const th = e.target.closest?.('.ndb-th');
+    if (!th || e.target.closest('.ndb-col-resize')) return;
+    if (typeof _isShareMode === 'function' && _isShareMode()) return;
+    _ndbColDrag = { th, cwId: th.dataset.cwId, from: th.cellIndex, startX: e.clientX, startY: e.clientY, active: false, to: th.cellIndex };
+  });
+  document.addEventListener('pointermove', (e) => {
+    const st = _ndbColDrag;
+    if (!st) return;
+    if (!st.active) {
+      if (Math.hypot(e.clientX - st.startX, e.clientY - st.startY) < 5) return;
+      _ndbColDragStart(st);
+    }
+    _ndbColDragMove(st, e.clientX, e.clientY);
+  });
+  const dragEnd = (e) => {
+    const st = _ndbColDrag;
+    if (!st) return;
+    _ndbColDrag = null;
+    if (!st.active) return;
+    _ndbColDragCleanup(st);
+    _ndbColResizeEndedAt = Date.now();   // swallow the click that follows → no sort
+    if (e.type === 'pointercancel') return;
+    const to = st.to > st.from ? st.to - 1 : st.to;
+    if (to !== st.from) {
+      _ndbMutateColumns(st.cwId, cols => {
+        const [moved] = cols.splice(st.from, 1);
+        cols.splice(to, 0, moved);
+        return cols;
+      });
+    }
+  };
+  document.addEventListener('pointerup', dragEnd);
+  document.addEventListener('pointercancel', dragEnd);
+
+  // Right-click on a header → Remove property.
+  document.addEventListener('contextmenu', (e) => {
+    const th = e.target.closest?.('.ndb-th');
+    if (!th) return;
+    if (typeof _isShareMode === 'function' && _isShareMode()) return;
+    e.preventDefault();
+    _ndbShowHeaderMenu(th, e);
+  });
+}
+
+// ── Header drag-to-reorder ──
+var _ndbColDrag = null;   // { th, cwId, from, to, startX, startY, active, ths, scroller, ghost, marker }
+
+function _ndbColDragStart(st) {
+  st.active = true;
+  st.ths = Array.from(st.th.closest('tr').querySelectorAll('.ndb-th'));
+  st.scroller = st.th.closest('.ndb-scroll');
+  st.th.classList.add('is-col-dragging');
+  document.body.classList.add('ndb-col-moving');
+  try { window.getSelection()?.removeAllRanges(); } catch (_) {}
+  st.ghost = document.createElement('div');
+  st.ghost.className = 'ndb-col-ghost';
+  st.ghost.textContent = st.th.querySelector('.ndb-th-label')?.textContent || '';
+  st.marker = document.createElement('div');
+  st.marker.className = 'ndb-col-marker';
+  document.body.append(st.ghost, st.marker);
+}
+
+function _ndbColDragMove(st, x, y) {
+  // Auto-scroll a wide table when the pointer nears its left / right edge.
+  const sr = st.scroller?.getBoundingClientRect();
+  if (sr) {
+    if (x < sr.left + 32) st.scroller.scrollLeft -= 14;
+    else if (x > sr.right - 32) st.scroller.scrollLeft += 14;
+  }
+  // Insertion slot = first header whose midpoint is right of the pointer.
+  let to = st.ths.length;
+  for (let i = 0; i < st.ths.length; i++) {
+    const r = st.ths[i].getBoundingClientRect();
+    if (x < r.left + r.width / 2) { to = i; break; }
+  }
+  st.to = to;
+  const ref = st.ths[Math.min(to, st.ths.length - 1)].getBoundingClientRect();
+  const edgeX = to < st.ths.length ? ref.left : ref.right;
+  const top = st.th.getBoundingClientRect().top;
+  const bottom = sr ? sr.bottom : top + st.th.offsetHeight;
+  const clampX = sr ? Math.max(sr.left, Math.min(sr.right, edgeX)) : edgeX;
+  st.marker.style.left = (clampX - 1) + 'px';
+  st.marker.style.top = top + 'px';
+  st.marker.style.height = Math.max(0, bottom - top) + 'px';
+  st.ghost.style.left = (x + 12) + 'px';
+  st.ghost.style.top = (y + 10) + 'px';
+}
+
+function _ndbColDragCleanup(st) {
+  st.th.classList.remove('is-col-dragging');
+  document.body.classList.remove('ndb-col-moving');
+  st.ghost?.remove();
+  st.marker?.remove();
+}
+
+// ── Header right-click menu ──
+function _ndbCloseHeaderMenu() {
+  document.getElementById('ndb-ctx-menu')?.remove();
+  document.removeEventListener('mousedown', _ndbHeaderMenuCloser, true);
+  document.removeEventListener('keydown', _ndbHeaderMenuCloser, true);
+  window.removeEventListener('scroll', _ndbHeaderMenuCloser, true);
+}
+function _ndbHeaderMenuCloser(e) {
+  if (e.type === 'keydown') { if (e.key === 'Escape') { e.stopPropagation(); _ndbCloseHeaderMenu(); } return; }
+  if (e.type === 'mousedown' && e.target.closest?.('#ndb-ctx-menu')) return;
+  _ndbCloseHeaderMenu();
+}
+
+function _ndbShowHeaderMenu(th, event) {
+  _ndbCloseHeaderMenu();
+  const cwId = th.dataset.cwId;
+  const idx = th.cellIndex;
+  const label = th.querySelector('.ndb-th-label')?.textContent || '';
+  const menu = document.createElement('div');
+  menu.id = 'ndb-ctx-menu';
+  menu.className = 'layout-slot-menu ndb-ctx-menu';
+  menu.innerHTML = `
+    <div class="ndb-ctx-title">${_escapeHtml(label)}</div>
+    <div class="layout-slot-menu-sep"></div>
+    <button class="layout-slot-menu-item lsm-danger" type="button" data-ndb-ctx="remove">
+      <span class="lsm-icon">✕</span><span>Remove property</span>
+    </button>`;
+  document.body.appendChild(menu);
+  const mw = menu.offsetWidth, mh = menu.offsetHeight;
+  let left = event.clientX, top = event.clientY;
+  if (left + mw > window.innerWidth - 8) left = window.innerWidth - mw - 8;
+  if (top + mh > window.innerHeight - 8) top = event.clientY - mh - 4;
+  menu.style.left = Math.max(8, left) + 'px';
+  menu.style.top = Math.max(8, top) + 'px';
+  menu.addEventListener('click', (ev) => {
+    if (!ev.target.closest('[data-ndb-ctx="remove"]')) return;
+    _ndbCloseHeaderMenu();
+    _ndbRemoveColumn(cwId, idx);
+  });
+  setTimeout(() => {
+    if (!document.getElementById('ndb-ctx-menu')) return;
+    document.addEventListener('mousedown', _ndbHeaderMenuCloser, true);
+    document.addEventListener('keydown', _ndbHeaderMenuCloser, true);
+    window.addEventListener('scroll', _ndbHeaderMenuCloser, true);
+  }, 0);
 }
 
 // ── Columns popover (add / remove / reorder) ──
@@ -19890,8 +20040,8 @@ function _ndbOpenPeek() {
   el.classList.add('is-open');
   if (!_ndbPeekKeyHandler) {
     _ndbPeekKeyHandler = (e) => {
-      // The lightbox and the Columns popover own their keys while open.
-      if (document.getElementById('img-lightbox-overlay') || document.getElementById('ndb-pop')) return;
+      // The lightbox, the Columns popover and the header menu own their keys while open.
+      if (document.getElementById('img-lightbox-overlay') || document.getElementById('ndb-pop') || document.getElementById('ndb-ctx-menu')) return;
       const tag = String(e.target?.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
       if (e.key === 'Escape') { _ndbClosePeek(); }
@@ -19915,65 +20065,9 @@ function _ndbClosePeek() {
   }
 }
 
-/* lowercased property name → widget-property option, memoized per dataset. */
-function _ndbPropMeta() {
-  const ctx = getActiveDataSourceContext();
-  const items = appState.trades?.items || [];
-  const stamp = `${ctx.mode}|${(ctx.rawRows || []).length}|${items.length}`;
-  if (_ndbPropMetaCache && _ndbPropMetaCache.stamp === stamp) return _ndbPropMetaCache.map;
-  const map = new Map();
-  try {
-    const { mappedFields, sourceFields } = getAvailableWidgetProperties();
-    for (const o of sourceFields) map.set(String(o.key).toLowerCase(), o);
-    for (const o of mappedFields) {
-      if (o.csvColumnName) map.set(String(o.csvColumnName).toLowerCase(), o);
-    }
-  } catch (_) {}
-  _ndbPropMetaCache = { stamp, map };
-  return map;
-}
-
-/* Every property of a trade as [{ name, display, inferredType, raw }]:
-   the raw Notion / CSV row when it is cached (all properties, empty ones
-   included), else the baked extras, else the mapped journal dims (demo). */
-function _ndbPeekProps(t) {
-  const mode = localStorage.getItem(DS_KEY) || 'demo';
-  const out = [];
-  const skip = k => !k || k.startsWith('_') || _NOTION_EXTRAS_SYSTEM_KEYS.has(k);
-  const meta = _ndbPropMeta();
-  const guess = (v) => {
-    if (typeof v === 'boolean') return 'bool';
-    if (typeof v === 'number') return 'number';
-    if (Array.isArray(v)) return 'tag';
-    if (v && typeof v === 'object' && typeof v.start === 'string') return 'date';
-    return 'text';
-  };
-  const push = (name, raw) => {
-    const o = meta.get(String(name).toLowerCase());
-    out.push({ name, raw, display: o ? _ndbDisplayFor(o) : guess(raw), inferredType: o?.inferredType || '' });
-  };
-  const raw = (mode === 'api' || mode === 'csv') ? _getRawForTrade(t, mode) : null;
-  if (raw && typeof raw === 'object') {
-    for (const k of Object.keys(raw)) {
-      if (skip(k) || _isNotionFileAndMediaShape(raw[k])) continue;
-      push(k, raw[k]);
-    }
-    if (out.length) return out;
-  }
-  const ex = t.extras && typeof t.extras === 'object' ? t.extras : null;
-  if (ex) {
-    for (const k of Object.keys(ex)) { if (!skip(k)) push(k, ex[k]); }
-    if (out.length) return out;
-  }
-  for (const dim of JOURNAL_DIMS) {
-    if (dim.key === 'notionUrl' || dim.propType === 'url') continue;
-    const v = _cwGetFieldValue(t, dim.key);
-    if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) continue;
-    out.push({ name: _getJournalDimLabel(dim), raw: v, display: _ndbDisplayFor({ key: dim.key, source: 'mapped', isRecommended: true }), inferredType: '' });
-  }
-  return out;
-}
-
+/* Screenshots of a trade as large images (Data Setup screenshot slots, in the
+   user's step order). Each image is a lightbox button scoped to the peek, so
+   the lightbox opens on this trade exactly like the drawer card's 📷 buttons. */
 function _ndbShotsHtml(t) {
   const esc = v => String(v || '').trim().replace(/'/g, "\\'").replace(/"/g, '&quot;');
   const common = `data-scope="#ndb-peek"
@@ -19982,17 +20076,22 @@ function _ndbShotsHtml(t) {
     data-trade-pair="${esc(t.pair)}" data-trade-date="${esc(t.date)}"
     data-trade-h4before="${esc(t.imgH4Before)}" data-trade-m15before="${esc(t.imgM15)}" data-trade-m15after="${esc(t.imgM15After)}"
     data-trade-h4before-orig="${esc(t.imgH4BeforeOrig)}" data-trade-m15before-orig="${esc(t.imgM15Orig)}" data-trade-m15after-orig="${esc(t.imgM15AfterOrig)}"${_extraShotDataAttrs(t)}`;
-  const btn = (url, step) => {
+  const fig = (url, step) => {
     const u = esc(url);
     if (!u) return '';
     const label = _getTradeMediaStepLabel(step);
-    return `<button type="button" class="ndb-shot-btn" data-action="open-img-lightbox" data-img-url="${u}" data-img-step="${step}" ${common} title="${_escapeAttr(label)}">📷 ${_escapeHtml(label)}</button>`;
+    return `<figure class="ndb-shot">
+        <figcaption class="ndb-shot-label">${_escapeHtml(label)}</figcaption>
+        <button type="button" class="ndb-shot-img-btn" data-action="open-img-lightbox" data-img-url="${u}" data-img-step="${step}" ${common} title="Open ${_escapeAttr(label)}">
+          <img class="ndb-shot-img" src="${u}" alt="${_escapeAttr(label)}" loading="lazy" decoding="async">
+        </button>
+      </figure>`;
   };
   const byStep = {
-    h4Before: btn(t.imgH4Before, 'h4Before'),
-    m15Before: btn(t.imgM15, 'm15Before'),
-    m15After: btn(t.imgM15After, 'm15After'),
-    ...Object.fromEntries(_EXTRA_SHOT_SLOTS.map(x => [x.step, btn(t[x.field], x.step)])),
+    h4Before: fig(t.imgH4Before, 'h4Before'),
+    m15Before: fig(t.imgM15, 'm15Before'),
+    m15After: fig(t.imgM15After, 'm15After'),
+    ...Object.fromEntries(_EXTRA_SHOT_SLOTS.map(x => [x.step, fig(t[x.field], x.step)])),
   };
   return _getScreenshotStepOrder().map(s => byStep[s] || '').join('');
 }
@@ -20002,16 +20101,16 @@ function _ndbRenderPeek() {
   const inner = el.querySelector('.ndb-peek-inner');
   const t = _ndbSel?.trade;
   if (!inner || !t) return;
+  const tradeKey = _tradeStableUid(t) || _getTradeLightboxId(t);
+  const keepScroll = inner.dataset.tradeKey === tradeKey ? (inner.querySelector('.ndb-peek-body')?.scrollTop || 0) : 0;
   const list = _ndbRows[_ndbSel.cwId] || [];
   const cur = list.findIndex(x => _ndbIsSelected(_ndbSel.cwId, x));
   const notionUrl = String(t.notionUrl || '').trim();
-  const rEff = t.effectiveR ?? computeEffectiveRR(t, appState.ui.tpConfig);
-  const rNum = Number.isFinite(rEff) ? rEff : Number(t.r) || 0;
-  const rCls = rNum > 0 ? 'ndb-peek-r-pos' : rNum < 0 ? 'ndb-peek-r-neg' : 'ndb-peek-r-neu';
-  const props = _ndbPeekProps(t);
   const shots = _ndbShotsHtml(t);
+  if (typeof _boostIfChanged === 'function') _boostIfChanged([t]);
   const sizeBtn = (frac, label, title) =>
     `<button type="button" class="ndb-peek-btn" data-action="ndb-peek-size" data-frac="${frac}" title="${title}">${label}</button>`;
+  inner.dataset.tradeKey = tradeKey;
   inner.innerHTML = `
     <div class="ndb-peek-head">
       <button type="button" class="ndb-peek-btn" data-action="ndb-peek-close" title="Close (Esc)">✕</button>
@@ -20029,22 +20128,26 @@ function _ndbRenderPeek() {
         : ''}
     </div>
     <div class="ndb-peek-body">
-      <div class="ndb-peek-title">${_escapeHtml(t.pair || '—')}</div>
-      <div class="ndb-peek-meta">
-        ${t.date ? `<span>${_escapeHtml(_ndbFmtDate(String(t.date)))}</span>` : ''}
-        ${_ndbValueHtml(t.outcome, 'outcome', '', t)}
-        <span class="ndb-peek-r ${rCls}">${rNum > 0 ? '+' : ''}${rNum.toFixed(1)}R</span>
-      </div>
-      ${shots ? `<div class="ndb-peek-shots">${shots}</div>` : ''}
-      <div class="ndb-props">
-        ${props.length ? props.map(p => `
-          <div class="ndb-prop">
-            <span class="ndb-prop-name"><span class="ndb-prop-icon">${NDB_TYPE_ICON[p.display] || '¶'}</span><span class="ndb-prop-name-text" title="${_escapeAttr(p.name)}">${_escapeHtml(p.name)}</span></span>
-            <span class="ndb-prop-val">${_ndbValueHtml(p.raw, p.display, p.inferredType, t)}</span>
-          </div>`).join('') : '<div class="ndb-pop-empty">No properties found for this trade.</div>'}
-      </div>
-      <div class="ndb-peek-foot">Read-only view${notionUrl ? ' — use Open in Notion to edit this trade.' : '.'}</div>
+      <div class="ndb-peek-card">${_wdTradeCard(t)}</div>
+      ${shots
+        ? `<div class="ndb-shots">${shots}</div>`
+        : '<div class="ndb-shots-empty">No screenshot mapped for this trade.</div>'}
     </div>`;
+  // The card's 📷 buttons carry no scope (the drawer is their default): pin
+  // them to the peek so the lightbox navigates this trade's screenshots.
+  inner.querySelectorAll('[data-action="open-img-lightbox"]').forEach(b => { b.dataset.scope = '#ndb-peek'; });
+  inner.querySelectorAll('.ndb-shot-img').forEach(img => {
+    img.addEventListener('error', () => {
+      const ph = document.createElement('span');
+      ph.className = 'ndb-shot-missing';
+      ph.textContent = 'Image unavailable — open it in Notion.';
+      img.replaceWith(ph);
+    }, { once: true });
+  });
+  if (keepScroll) {
+    const body = inner.querySelector('.ndb-peek-body');
+    if (body) body.scrollTop = keepScroll;
+  }
   _ndbApplyPeekWidth(_ndbLoadPeekWidth());
 }
 
